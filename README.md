@@ -12,13 +12,53 @@
 
 ## 安装
 
-1. 将官方网易云音乐安装到「应用程序」文件夹。
-2. 下载 **HyperLyrics-1.1.0-macOS-universal.zip**，完整解压后双击 **一键部署.command**。脚本会检查运行环境，完成部署后重新打开网易云音乐。[下载发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.1.0/HyperLyrics-1.1.0-macOS-universal.zip)
+先将官方网易云音乐安装在 `/Applications/NetEaseMusic.app`。下载并完整解压发布包，确认能看到 `HyperLyrics.app` 和 `一键部署.command`。下面两种安装方式任选一种。[下载 v1.1.0 发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.1.0/HyperLyrics-1.1.0-macOS-universal.zip)
+
+### 一键部署
+
+双击 **一键部署.command**。脚本优先使用已有的 Node.js 22 或更高版本，缺少时会联网下载一份 HyperLyrics 专用的运行环境。安装和校验完成后，脚本会重新打开网易云音乐。如果正在听歌，可以等这首播完再运行。
+
+### 手动安装
+
+1. 在「终端」运行 `node -v`。如果显示 `v22` 或更高主版本，可以继续。如果提示找不到命令或版本过低，先安装 Node.js 的 macOS 安装包，再新开一个终端窗口检查版本。[Node.js 官方下载](https://nodejs.org/zh-cn/download)
+2. 用 **⌘Q** 完全退出网易云音乐。在终端输入 `cd` 和一个空格，将**包含 `HyperLyrics.app` 的解压文件夹**拖入终端，按回车。
+3. 在这个目录执行下面的命令。第一条安装当前用户的后台监听器，成功后第二条校验监听器、后台副本和 Dock 入口。
+
+   ```sh
+   ./HyperLyrics.app/Contents/MacOS/single-dock install &&
+     ./HyperLyrics.app/Contents/MacOS/single-dock verify
+   ```
+
+4. 看到「单图标模式已启用」后，从「应用程序」打开官方网易云音乐，播放一首歌并展开歌词页。
+
+**按需启动。** 使用 Node.js 的 macOS 安装包装好运行环境后，也可以直接把解压出的 `HyperLyrics.app` 拖到「应用程序」。跳过上面的登录项安装命令，以后想使用定制播放页时，双击 **HyperLyrics** 即可。
 
 ## 用原来的 Dock 图标启动
 
 部署后，照常点击网易云音乐图标即可。原先固定在 Dock 的入口会保留在原位。打开一首歌，展开播放页，就能看到新的歌词和播放控件。
 
+## 卸载并恢复原版
+
+如果只按需启动过 HyperLyrics，退出网易云后，把 `HyperLyrics.app` 移到废纸篓，再打开官方网易云即可。通过一键部署或手动命令安装过登录项的用户，请按以下顺序卸载。
+
+1. 用 **⌘Q** 退出网易云音乐。按「手动安装」第 2 步在终端进入解压文件夹。如果文件夹已删除，可以重新下载并解压同一版本。离线时，也可以把 `~/Library/Application Support/io.github.hypersheep1.hyperlyrics/HyperLyrics.app` **复制**到「下载」中的新文件夹，再从新文件夹运行卸载命令。
+2. 执行下面的命令，看到「已完成 uninstall」后再清理文件。这一步会停止后台监听器，并删除当前用户的登录项。
+
+   ```sh
+   ./HyperLyrics.app/Contents/MacOS/single-dock uninstall
+   ```
+
+3. **如果之前固定了 Dock 图标**，卸载会把原位置指向解压目录中的 `HyperLyrics.app`。将这个图标从 Dock 移除，再把「应用程序」里的官方网易云音乐拖回原位。原本没有固定图标的用户可跳过这一步。
+4. 在 Finder 按 **⇧⌘G**，输入 `~/Library/Application Support`，把其中的 **`io.github.hypersheep1.hyperlyrics`** 文件夹移到废纸篓。这里存放后台副本，以及一键部署按需下载的专用 Node.js。解压文件夹和 ZIP 也可以移除，单独安装的 Node.js 可继续使用。
+5. 从「应用程序」打开官方网易云音乐，即可使用原版播放页。
+
 ## 兼容性与工作方式
 
-发布包支持 macOS 14 或更高版本，包含 Apple Silicon 和 Intel 两种架构。macOS 26 使用原生玻璃标签和「更多」菜单，较早的系统使用播放页内的控件。唱词时间和译文取自网易云，背景随播放器在本机输出的音频变化。
+发布包面向 macOS 14 或更高版本，包含 Apple Silicon 和 Intel 两种架构。播放页已在 Apple Silicon 和网易云音乐 3.1.12 上实测。Intel 版本已通过构建和签名检查，尚待真机验证。macOS 26 及以上使用原生玻璃标签和「更多」菜单，较早的系统使用播放页内的控件。唱词时间和译文取自网易云，背景随播放器在本机输出的音频变化。
+
+## 已知问题
+
+- **升级后仍显示旧控件。** 已打开的播放页会沿用旧界面。用 ⌘Q 退出网易云，再从 Dock 或「应用程序」重新打开。只关闭窗口再展开歌词页，仍是同一次会话。
+- **安装或卸载时提示 Dock 入口重复或失效。** 从 Dock 移除多余或失效的固定项，保留一个指向「应用程序」里官方网易云的图标，或暂时全部取消固定，然后重试。
+- **部分歌曲只有整行高亮，或翻译键呈灰色。** 逐词高亮需要网易云提供逐词时间，翻译键需要这首歌有译文。如果是取词时断网，恢复网络后切到另一首歌再切回来即可重新请求。
+- **试听歌曲点击某句歌词没有跳转。** 歌词定位遵循网易云的试听范围。点击可试听时段内的歌词即可跳转。
