@@ -12,6 +12,7 @@ dist/ - 构建脚本生成含一键部署命令的通用 ZIP 和 SHA-256 校验�
 src/Info.plist - 定义应用标识、版本和最低系统版本。构建脚本由此读取发布参数。
 build.zsh - 编译两个架构，签名应用，验证解压后的发布包。glass-controls 单独以 macOS 26 为构建目标。
 一键部署.command - 解压后双击部署。优先使用现有 Node，缺少时校验并安装用户级运行时。
-README.md - 概述网易云播放页改善与 Apple Music 设计参考。
+README.md - 介绍播放页、安装、Dock 入口与兼容范围。
+playback-preview.png - README 使用的旧版宽窗播放页实机截图。
 .gitignore - 排除构建产物与 Finder 目录元数据。
 </config>
