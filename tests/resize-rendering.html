@@ -2,7 +2,7 @@
 <!--
   [INPUT]: 加载播放页使用的背景和歌词渲染器。色场使用真实 WebGL。
   [OUTPUT]: 记录缩放期间的画布重分配、节拍订阅与歌词高度读取。核对着色器的回弹与减少动态。
-  [POS]: 检查连续尺寸变化和停稳后的恢复。实机拖窗单独验证。
+  [POS]: 真实 ResizeObserver 交付每次尺寸变化。可控时钟区分连续拖动和 110 毫秒停稳。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
 <html lang="zh-CN">
@@ -31,7 +31,27 @@ const check = (condition, message) => { if (!condition) throw Error(message); };
 const layout = document.querySelector('[data-hl-layout]'), image = layout.querySelector('img');
 const output = document.querySelector('#result'), name = 'prefers-reduced-motion';
 const reduced = matchMedia('(' + name + ': reduce)').matches;
-const readings = {height:0, allocations:0, listening:false};
+const readings = {height:0, allocations:0, listening:false, starts:0};
+function resizeTimers() {
+  let time = 0, serial = 0;
+  const timers = new Map();
+  return {
+    set(callback, delay) {
+      const id = ++serial;
+      timers.set(id,{due:time + delay,callback});
+      return id;
+    },
+    clear(id) { timers.delete(id); },
+    advance(ms) {
+      time += ms;
+      for (const [id, timer] of timers) {
+        if (timer.due > time) continue;
+        timers.delete(id);
+        timer.callback();
+      }
+    }
+  };
+}
 function count(element, key, prototype, onRead, onWrite) {
   const original = Object.getOwnPropertyDescriptor(prototype, key);
   Object.defineProperty(element, key, {
@@ -49,11 +69,14 @@ async function run() {
   image.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>');
   await image.decode();
   const beats = {
-    start() {readings.listening=true;}, stop() {readings.listening=false;},
+    start() {readings.starts++; readings.listening=true;}, stop() {readings.listening=false;},
     read() {return {pulse:0,energy:0,rebound:-.4};}
   };
-  for (const render of [installLyricMotion,installBackdrop])
-    Function('location','createBeatTap','(' + render.toString() + ')(createBeatTap)')({protocol:'orpheus:'}, () => beats);
+  const clock = resizeTimers();
+  for (const render of [installLyricMotion,installBackdrop]) {
+    const install = Function('location','createBeatTap','setTimeout','clearTimeout','(' + render.toString() + ')(createBeatTap)');
+    install({protocol:'orpheus:'}, () => beats, clock.set, clock.clear);
+  }
   const deadline = performance.now() + 3000;
   while ((!layout.closest('main').hasAttribute('data-hl-painted') || !layout.querySelector('[aria-current="true"]')) && performance.now() < deadline) await paint();
   check(layout.closest('main').hasAttribute('data-hl-painted'), '背景没有完成首帧');
@@ -61,25 +84,44 @@ async function run() {
   const gl = canvas.getContext('webgl'), program = gl.getParameter(gl.CURRENT_PROGRAM);
   const rebound = gl.getUniform(program, gl.getUniformLocation(program,'rebound'));
   check(Math.abs(rebound - (reduced ? 0 : -.4)) < 1e-5, '着色器的回弹方向或减少动态状态不符');
+  clock.advance(110);
+  await paint();
   count(stage,'clientHeight',Element.prototype,() => readings.height++);
   for (const key of ['width','height']) count(canvas,key,HTMLCanvasElement.prototype,null,() => readings.allocations++);
   const idleUntil = performance.now() + 350;
   while (performance.now() < idleUntil) await paint();
   const idleReads = readings.height;
-  layout.style.width = '410px';
-  await paint(); await paint();
+  let onSize;
+  const observer = new ResizeObserver(([entry]) => onSize?.(entry.contentRect.width));
+  observer.observe(layout);
+  function resizeTo(width) {
+    return new Promise(resolve => {
+      onSize = actual => {
+        if (actual !== width) return;
+        onSize = null;
+        resolve();
+      };
+      layout.style.width = width + 'px';
+    });
+  }
   const heldWidth = canvas.width;
   readings.allocations = 0;
-  let listenedDuringDrag = false;
+  await resizeTo(410);
+  const startsAtFreeze = readings.starts;
+  let listenedDuringDrag = readings.listening;
   for (let i = 1; i <= 24; i++) {
-    layout.style.width = (410 + i * 3) + 'px';
-    // 封面加载与拖动可以同帧发生。
+    clock.advance(16);
+    const resized = resizeTo(410 + i * 3);
     image.dispatchEvent(new Event('load'));
-    await paint();
+    await resized;
     listenedDuringDrag ||= readings.listening;
   }
+  observer.disconnect();
+  // 最后一次尺寸变化后，109 毫秒仍是连续拖动。再过 1 毫秒才允许恢复。
+  clock.advance(109);
   const allocationsDuringDrag = readings.allocations, endWidth = canvas.width;
-  await new Promise(resolve => setTimeout(resolve, 200));
+  listenedDuringDrag ||= readings.listening || readings.starts !== startsAtFreeze;
+  clock.advance(1);
   await paint(); await paint();
   const stats = {idleReads, allocationsDuringDrag, listenedDuringDrag, heldWidth, endWidth, settledWidth:canvas.width};
   output.textContent = JSON.stringify(stats);
