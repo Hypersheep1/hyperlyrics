@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。鼓点驱动扭曲、流速、亮度与垂直回弹。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。节拍只改变色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
  * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放节拍订阅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -33,12 +33,12 @@ export function installBackdrop(createBeatTap) {
   let listeners = 0;
 
   // ============ 着色器 ============
-  // 两层值噪声做不规则域扭曲，再按平滑插值读取 4×4 色网格。鼓点加大扭曲并自封面向外推开一圈。
+  // 两层值噪声做不规则域扭曲，再按平滑插值读取 4×4 色网格。鼓点使已经流动的网格沿纵向弹动。
   const vertex = `attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0.,1.);}`;
   const fragment = `precision mediump float;
     varying vec2 v;
     uniform sampler2D prev,next;
-    uniform float mixing,time,pulse,energy,rebound,aspect;
+    uniform float mixing,time,rebound,aspect;
     uniform vec2 focus;
     float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
     float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
@@ -48,20 +48,19 @@ export function installBackdrop(createBeatTap) {
       f=f*f*(3.-2.*f);
       return texture2D(t,(i+f+.5)/${GRID}.).rgb;}
     void main(){
-      vec2 uv=vec2(v.x,1.-v.y),p=vec2(uv.x*aspect,uv.y);
+      vec2 uv=vec2(v.x,1.-v.y);
+      float weight=exp(-length((uv-focus)*vec2(aspect,1.))*2.2);
+      vec2 displaced=uv-vec2(0.,rebound*.032*(.4+.6*weight));
+      vec2 p=displaced*vec2(aspect,1.);
       vec2 q=vec2(noise(p*1.25+vec2(time*.34,-time*.26)),noise(p*1.25+vec2(5.2-time*.29,1.3+time*.31)));
       vec2 r=vec2(noise(p*2.2+q*1.7+vec2(time*.17,1.7)),noise(p*2.2+q*1.7+vec2(8.3,-time*.19)));
-      vec2 w=uv+(.2+.1*energy+.14*pulse)*r;
-      vec2 d=(uv-focus)*vec2(aspect,1.);
-      float nearCover=exp(-length(d)*2.2);
-      w-=normalize(d+1e-4)/vec2(aspect,1.)*pulse*.06*nearCover;
-      w.y-=rebound*.026*(.35+.65*nearCover);
+      vec2 w=displaced+.2*r;
       vec3 col=mix(mesh(prev,w),mesh(next,w),mixing);
-      col=mix(vec3(dot(col,vec3(.299,.587,.114))),col,1.18)*(1.+.16*pulse+.06*energy);
+      col=mix(vec3(dot(col,vec3(.299,.587,.114))),col,1.18);
       float y=uv.y;
       float shade=y<.3?mix(.62,.48,y/.3):y<.64?mix(.48,.57,(y-.3)/.34):mix(.57,.74,(y-.64)/.36);
       col=mix(col,vec3(.047,.031,.027)*smoothstep(.64,1.,y),shade*.86);
-      col+=(hash(gl_FragCoord.xy+time)-.5)/255.;
+      col+=(hash(gl_FragCoord.xy)-.5)/255.;
       gl_FragColor=vec4(col,1.);}`;
 
   function surface(width, height) {
@@ -72,6 +71,7 @@ export function installBackdrop(createBeatTap) {
   }
   // 封面缩成 4×4 色网格。压缩明暗跨度时补回色度，保留弱光封面的色相。
   const sampler = surface(GRID,GRID).getContext('2d',{willReadFrequently:true});
+  if (!sampler) return;
   sampler.imageSmoothingQuality = 'high';
   sampler.filter = 'contrast(.8) saturate(1.25)';
   function sampleCover(image) {
@@ -100,7 +100,7 @@ export function installBackdrop(createBeatTap) {
     const position = gl.getAttribLocation(program,'p');
     gl.enableVertexAttribArray(position);
     gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
-    const uniform = Object.fromEntries(['prev','next','mixing','time','pulse','energy','rebound','aspect','focus']
+    const uniform = Object.fromEntries(['prev','next','mixing','time','rebound','aspect','focus']
       .map(name => [name,gl.getUniformLocation(program,name)]));
     for (let unit = 0; unit < 2; unit++) {
       const texture = gl.createTexture();
@@ -123,12 +123,10 @@ export function installBackdrop(createBeatTap) {
         gl.uniform1i(uniform.prev,1-front);
         gl.uniform1i(uniform.next,front);
       },
-      draw({mixing,time,pulse,energy,rebound,focus}) {
+      draw({mixing,time,rebound,focus}) {
         gl.viewport(0,0,canvas.width,canvas.height);
         gl.uniform1f(uniform.mixing,mixing);
         gl.uniform1f(uniform.time,time);
-        gl.uniform1f(uniform.pulse,pulse);
-        gl.uniform1f(uniform.energy,energy);
         gl.uniform1f(uniform.rebound,rebound);
         gl.uniform1f(uniform.aspect,canvas.width/canvas.height);
         gl.uniform2f(uniform.focus,focus[0],focus[1]);
@@ -161,7 +159,7 @@ export function installBackdrop(createBeatTap) {
       listen(drawing && !reduced.matches);
       if (!frame && drawing) frame = requestAnimationFrame(draw);
     }
-    // 封面中心作为鼓点推开的圆心。宽窗在左栏，窄窗在顶部。
+    // 封面中心附近的网格位移最大。宽窗在左栏，窄窗在顶部。
     function focus() {
       const art = layout.querySelector('.hl-artwork') || layout.querySelector(coverSelector);
       const r = art?.getBoundingClientRect(), box = layout.getBoundingClientRect();
@@ -176,11 +174,10 @@ export function installBackdrop(createBeatTap) {
       lastDraw = now;
       // 隐藏歌词时封面平移到中央。圆心每半秒校准一次，避免逐帧强制排版。
       if (++tick % 30 === 0) center = focus();
-      const {pulse,energy,rebound = 0} = reduced.matches ? {pulse:0,energy:0} : beats.read(now);
-      // 流速随低频能量与鼓点非线性加快，鼓点过后回落到呼吸速度。
-      if (!reduced.matches) clock += elapsed*(.5+.9*energy+3.2*pulse*pulse);
+      const rebound = reduced.matches ? 0 : beats.read(now).rebound || 0;
+      if (!reduced.matches) clock += elapsed*.5;
       const t = Math.min(1,(now-changedAt)/FADE);
-      renderer.draw({mixing:t*t*(3-2*t),time:clock,pulse,energy,rebound,focus:center});
+      renderer.draw({mixing:t*t*(3-2*t),time:clock,rebound,focus:center});
       if (page && !page.hasAttribute('data-hl-painted')) page.setAttribute('data-hl-painted','');
       if (!reduced.matches || t < 1) schedule();
     }

@@ -1,15 +1,36 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
- * [OUTPUT]: 导出 playbackStyle，生成播放页的 CSS。
+ * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。窄窗分隔封面、标签和底部控件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function playbackStyle({ miniIcon, transport, speakers }) {
+  const slider='[class^="VinylPageContainer_"][data-hl-player] .slider-vinyl';
   return `
     @property --hl-shift {syntax:'<length>';inherits:true;initial-value:0px;}
     [class^="MiniModeIconBar_"] [title="mini"] svg { visibility:hidden; }
     [class^="MiniModeIconBar_"] [title="mini"] {
       background:currentColor; -webkit-mask:url("${miniIcon}") center / contain no-repeat;
+    }
+    ${slider} {--hl-rail-height:6.25px;top:0!important;bottom:auto!important;
+      height:var(--hl-rail-height)!important;background:transparent!important;}
+    [class^="VinylPageContainer_"][data-hl-player="portrait"] .slider-vinyl {--hl-rail-height:10px;}
+    ${slider}::before,${slider}::after {
+      position:absolute;display:block!important;top:100%;width:auto!important;height:auto!important;background:none!important;margin-top:4px;color:#ffffff60;font:500 10px/1.2 system-ui;pointer-events:none;}
+    ${slider}::before {left:0;content:attr(data-hl-elapsed);}
+    ${slider}::after {right:0;content:attr(data-hl-remaining);}
+    ${slider} .track {position:absolute;top:50%;left:0;width:100%!important;height:100%!important;
+      transform:translateY(-50%);overflow:hidden;border-radius:999px;background:#ffffff3b!important;opacity:1!important;
+      transition:height .32s cubic-bezier(.22,.72,.28,1),background-color .32s ease-out;}
+    ${slider} .track::before {content:"";display:block;height:100%;width:100%;transform:translateX(calc(var(--hl-seek-progress,var(--track-precent,0%)) - 100%));
+      background:#ffffffa8;transition:background-color .32s ease-out;}
+    ${slider}:is(:active,.dragging) .track::before {transform:translateX(calc(var(--track-precent,0%) - 100%))!important;}
+    ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track {height:200%!important;background:#ffffff73!important;}
+    ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track::before {background:white;}
+    ${slider} :is(.cache,.dots,.thumb,input[type="range"]) {opacity:0!important;}
+    ${slider} .dots {position:absolute;inset:-6px 0;}
+    @media (prefers-reduced-motion:reduce) {
+      ${slider} .track,${slider} .track::before {transition:none;}
     }
     .hl-layout-select { font:inherit; color:inherit; background:transparent; border:0;
       height:26px; cursor:pointer; margin-inline-start:8px; -webkit-app-region:no-drag; }

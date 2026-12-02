@@ -1,121 +1,92 @@
 /**
- * [INPUT]: lyric-motion.mjs 提供原文字形、相邻时间片、填色进度和收尾进度。
- * [OUTPUT]: createWordEmphasis 为长音唱词返回逐字光效更新函数。
- * [POS]: 各字形按实际宽度取样同一条渐变。换行后仍按演唱顺序上浮和退光。
+ * [INPUT]: lyric-motion.mjs 传入当前行的原文片段、逐词时间和播放位置。
+ * [OUTPUT]: createWordEmphasis 返回该行的填色函数。休止隔开唱段。
+ * [POS]: 慢唱段保留一个文本节点。单调三次曲线按真实字宽穿过每个词界。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-export function createWordEmphasis(span, duration, parts, index) {
-  // ============ 长音参数 ============
-  // 页面经 toString 注入此函数。参数必须留在函数体内。
-  const MIN_SECONDS = .8;        // 独立长音的最短时长，单位秒
-  const MIN_GLYPH_SECONDS = .2;  // 每个字形最短平均时长，单位秒
-  const HOLD_SHARE = .5;         // 字形保持上浮的时长占唱词时长的比例
-  const RATE = 6;                // 临界阻尼速率，约 0.65 秒到达九成
-  const SCALE = .1;              // 西文字形的最大放大量
-  const LIFT = .1;               // 最大上浮量，单位 em
-  const GLOW_RADIUS = .2;        // 最大光晕半径，单位 em
-  const GLOW_ALPHA = .7;         // 最大光晕不透明度
+export function createWordEmphasis(layer, parts) {
+  const reduced = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const painters = [];
 
-  const seconds = duration/1000;
-  if (!Number.isFinite(duration) || duration<300) return null;
-  const raw = span.textContent;
-  if(seconds<MIN_SECONDS) {
-    const part=parts?.[index];
-    if(!part) return null;
-    const singleCjk=/^\s*[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]\s*$/u;
-    // 单字慢唱和同一英文词的音节可以接力。空格、短促音节或休止隔开普通唱词。
-    function slowPair(left,right,before,after) {
-      if(!left || !right || Math.min(left.duration,right.duration)<300 || left.duration+right.duration<800) return false;
-      const gap=right.at-left.at-left.duration;
-      return gap>=0 && gap<=60 && (singleCjk.test(left.text) && singleCjk.test(right.text) ||
-        /\p{Script=Latin}$/u.test(before) && /^\p{Script=Latin}/u.test(after));
-    }
-    if(!slowPair(parts[index-1],part,span.previousElementSibling?.textContent||'',raw) &&
-       !slowPair(part,parts[index+1],raw,parts[index+1]?.text||'')) return null;
-  }
-  const text = raw.trim();
-  if (!text || matchMedia('(prefers-reduced-motion:reduce)').matches) return null;
+  function makeRun(segments, slow) {
+    const span = document.createElement('span');
+    span.className = slow ? 'hl-phrase' : 'hl-word';
+    span.textContent = segments.map(part => part.text).join('');
+    layer.append(span);
+    const last = segments[segments.length - 1];
+    const times = [...segments.map(part => part.at), last.at + Math.max(1,last.duration)];
+    let positions, speeds, measuredWidth, lastTime;
 
-  const clusters = typeof Intl.Segmenter === 'function'
-    ? Array.from(new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text), item=>item.segment)
-    : Array.from(text);
-
-  // ============ 长音判定 ============
-  // 英文按词计时，字母数量不代表演唱速度。其余唱词沿用每字时长。
-  const latinWord = /^\p{Script=Latin}[\p{Script=Latin}\p{M}'’-]*[\p{P}]*$/u.test(text);
-  if (seconds>=MIN_SECONDS && !latinWord && seconds/clusters.length < MIN_GLYPH_SECONDS) return null;
-  const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff]/u.test(text);
-
-  const run = document.createElement('span');
-  run.className = 'hl-emphasis-run';
-  // 中文沿用原句的换行机会。西文短词在空格处换行。
-  if (!cjk && !/\s/u.test(text)) run.style.cssText = 'display:inline-block;max-width:100%;';
-  const glyphs = clusters.map(cluster=>{
-    const glyph = document.createElement('span');
-    glyph.textContent = cluster;
-    glyph.style.cssText = 'color:#ffffff59;-webkit-background-clip:text;background-clip:text;transform-origin:50% 80%;background-repeat:no-repeat;';
-    glyph.style.backgroundImage = 'linear-gradient(90deg,white calc(var(--hl-front) - var(--hl-band)),transparent var(--hl-front))';
-    if(cjk) glyph.style.position='relative';
-    else glyph.style.display='inline-block';
-    if (/\s/u.test(cluster)) glyph.style.whiteSpace='pre';
-    run.append(glyph);
-    return glyph;
-  });
-  const first = raw.indexOf(text);
-  span.style.backgroundImage = 'none';
-  span.replaceChildren(raw.slice(0,first),run,raw.slice(first+text.length));
-  let fractions, lastProgress;
-  const strength = [];
-  const band = Math.min(1,3/glyphs.length);
-  run.style.setProperty('--hl-band',(100*band)+'%');
-  const hold = HOLD_SHARE*seconds;
-  const scaleAmount = cjk ? 0 : SCALE;
-
-  // 单位质量、临界阻尼的阶跃响应。时间来自播放位置，回拖无需重启定时器。
-  function response(elapsed) {
-    const t = RATE*Math.max(0,elapsed);
-    return 1-(1+t)*Math.exp(-t);
-  }
-
-  function render(progress, release = 0) {
-    // 每个字形显示整词渐变的一段。百分比取样可随字号和换行保留。
-    if (!fractions && progress>0 && progress<1 && run.isConnected) {
-      const widths = glyphs.map(glyph=>cjk ? glyph.getBoundingClientRect().width : parseFloat(getComputedStyle(glyph).width)||0);
-      const total = widths.reduce((sum,w)=>sum+w,0);
-      if (total>0) {
-        fractions=widths.map(w=>w/total);
-        let start=0;
-        glyphs.forEach((glyph,i)=>{
-          const fraction=fractions[i];
-          if(fraction>0) {
-            glyph.style.backgroundSize=(100/fraction)+'% 100%';
-            glyph.style.backgroundPosition=(fraction<1?100*start/(1-fraction):0)+'% 0%';
-          }
-          start+=fraction;
-        });
+    function measure(width) {
+      const node = span.firstChild, range = document.createRange();
+      const edges = [0];
+      let offset = 0;
+      for (const part of segments) {
+        range.setStart(node,offset);
+        offset += part.text.length;
+        range.setEnd(node,offset);
+        let advance = 0;
+        for (const rect of range.getClientRects()) advance += rect.width;
+        edges.push(edges[edges.length - 1] + advance);
       }
+      const total = edges[edges.length - 1];
+      if (!total) return false;
+      const half = Math.min(.48,1.35 * parseFloat(getComputedStyle(span).fontSize) / total);
+      positions = edges.map(x => x / total);
+      positions[0] = -half;
+      positions[positions.length - 1] = 1 + half;
+      // 相邻两段共用调和平均斜率。起唱和收音速度为零，词界保持连续速度。
+      speeds = positions.map((x,i) => {
+        if (!i || i === positions.length - 1) return 0;
+        const before = times[i] - times[i-1], after = times[i+1] - times[i];
+        const left = (x - positions[i-1]) / before, right = (positions[i+1] - x) / after;
+        if (left <= 0 || right <= 0) return 0;
+        return 3*(before+after) / ((before+2*after)/left + (2*before+after)/right);
+      });
+      span.style.setProperty('--hl-feather',(half*100).toFixed(3)+'%');
+      measuredWidth = width;
+      return true;
     }
-    if(lastProgress!==progress) {
-      run.style.setProperty('--hl-front',(100*progress*(1+band)).toFixed(3)+'%');
-      lastProgress=progress;
+
+    let interval = 0;
+    function paint(time,width) {
+      const fill = time <= times[0] ? 'dim' : time >= times[times.length - 1] ? 'lit' : 'partial';
+      if (span.dataset.fill !== fill) span.dataset.fill = fill;
+      if (fill !== 'partial') { lastTime = undefined; return; }
+      if (slow && (!positions || measuredWidth !== width)) {
+        if (!measure(width)) return;
+        lastTime = undefined;
+      }
+      if (time === lastTime) return;
+      lastTime = time;
+      while (interval > 0 && time < times[interval]) interval--;
+      while (interval < segments.length - 1 && time >= times[interval+1]) interval++;
+      const duration = times[interval+1] - times[interval];
+      const t = (time - times[interval]) / duration;
+      if (!slow) { span.style.setProperty('--lit',(t*100).toFixed(2)+'%'); return; }
+      const u = 1-t, travel = t*t*(3-2*t);
+      const x = positions[interval] + (positions[interval+1]-positions[interval])*travel
+        + duration*t*u*(u*speeds[interval] - t*speeds[interval+1]);
+      span.style.setProperty('--hl-front',(x*100).toFixed(3)+'%');
     }
-    const fade=1-release*release*(3-2*release);
-    let x=0;
-    glyphs.forEach((glyph,index)=>{
-      const fraction=fractions?.[index] ?? 1/glyphs.length;
-      const elapsed=(progress-x)*seconds;
-      x+=fraction;
-      const amount=Math.round(1000*fade*response(elapsed)*(1-response(elapsed-hold-seconds*fraction/2)))/1000;
-      if(strength[index]===amount) return;
-      strength[index]=amount;
-      const rise=(-LIFT*amount).toFixed(3)+'em';
-      if(cjk) glyph.style.top=rise;
-      else glyph.style.transform=amount
-        ? 'translateY('+rise+') scale('+(1+scaleAmount*amount).toFixed(3)+')' : 'none';
-      glyph.style.textShadow=amount
-        ? '0 0 '+(GLOW_RADIUS*amount).toFixed(3)+'em rgba(255,255,255,'+(GLOW_ALPHA*amount).toFixed(3)+')' : '';
-    });
+    painters.push(paint);
   }
-  render(0);
-  return render;
+
+  // 慢速咬字的短空隙和轻微重叠沿用同一波前。休止和同时开唱的声部各自起步。
+  for (let start=0; start<parts.length;) {
+    let end=start+1;
+    while (end<parts.length) {
+      const prev=parts[end-1], next=parts[end], gap=next.at-prev.at-prev.duration;
+      const articulation = Math.max(80,Math.min(240,.35*Math.min(prev.duration,next.duration)));
+      if (Math.abs(gap)>articulation || next.at<=prev.at) break;
+      end++;
+    }
+    const phrase=parts.slice(start,end);
+    const slow=!reduced && phrase.some((part,i) => part.duration>=650 ||
+      (i>0 && Math.min(part.duration,phrase[i-1].duration)>=300 && part.at+part.duration-phrase[i-1].at>=800));
+    if (slow) makeRun(phrase,true);
+    else for (const part of phrase) makeRun([part],false);
+    start=end;
+  }
+  return (time,width) => { for (const paint of painters) paint(time,width); };
 }

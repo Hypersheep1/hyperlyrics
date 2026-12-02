@@ -2,7 +2,7 @@
  * [INPUT]: playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
  * [OUTPUT]: 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
- *           左栏平移只由页面根节点的 --hl-shift 驱动。进度条在原生采样间连续绘制，卸下时原位保留静止副本。歌词布局在「更多」菜单中选择。
+ *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -13,7 +13,7 @@ export function installPlayback(css) {
     document.addEventListener('DOMContentLoaded', () => installPlayback(css), { once: true });
     return;
   }
-  const controlsVersion = '3';
+  const controlsVersion = '4';
   const existingStyle = document.getElementById('hl-playback-style');
   if (existingStyle) {
     if (existingStyle.dataset.controlsVersion === controlsVersion && existingStyle.textContent !== css) existingStyle.textContent = css;
@@ -181,7 +181,7 @@ export function installPlayback(css) {
       copy?.cancel();copy=null;source=active;
       if(!active) return;
       const frames=active.effect.getKeyframes().map(f=>({
-        transform:inViewport(f.transform),offset:f.computedOffset,easing:f.easing
+        ...(f.transform ? {transform:inViewport(f.transform)} : {}),offset:f.computedOffset,easing:f.easing
       }));
       copy=new Animation(new KeyframeEffect(footer,frames,active.effect.getTiming()),active.timeline);
       copy.playbackRate=active.playbackRate;
@@ -215,12 +215,19 @@ export function installPlayback(css) {
   }
   // 原生 range 按时长的 1/1000 取整。两次采样之间由合成动画平移已播放区域。
   function followProgress(rail, range, fill, state) {
-    let animation, last;
+    let animation, last, canAnimate=typeof fill.animate==='function';
+    function shownTime() {
+      const fraction=animation.effect.getComputedTiming().progress ?? 0;
+      return last.start+(last.end-last.start)*fraction;
+    }
+    function playhead(id) {
+      return last && last.id===id && last.time===range.valueAsNumber ? shownTime() : range.valueAsNumber;
+    }
     function stop() { animation?.cancel(); animation=last=null; }
     function refresh() {
       const playing=state.store?.getState().playing;
       const time=range.valueAsNumber, total=Number(range.max), speed=Number(playing?.playingSpeed)||1;
-      if(preferred==='original' || playing?.playingState!==2 || playing.isLoadingFirst || playing.restoreResource || !(total>0) ||
+      if(!canAnimate || preferred==='original' || playing?.playingState!==2 || playing.isLoadingFirst || playing.restoreResource || !(total>0) ||
         !Number.isFinite(time) || rail.classList.contains('dragging') || rail.style.getPropertyValue('--hl-seek-progress')) {
         stop(); return;
       }
@@ -229,31 +236,39 @@ export function installPlayback(css) {
       const horizon=Math.max(speed,step)*1.5, end=Math.min(total,time+horizon);
       let start=time;
       if(last && last.id===id && last.total===total && time>=last.time) {
-        const fraction=animation.effect.getComputedTiming().progress??0;
-        const shown=last.start+(last.end-last.start)*fraction;
+        const shown=shownTime();
         // 正常采样沿用屏上位置；定位或换歌直接落在新的原生读数。
         if(Math.abs(shown-time)<=step+speed*.25) start=shown;
       }
       stop();
       if(end<=start) return;
       const translate=t=>'translateX('+((t/total-1)*100)+'%)';
-      animation=fill.animate([{transform:translate(start)},{transform:translate(end)}],{
-        id:'hl-playback-progress',pseudoElement:'::before',duration:(end-time)*1000/speed,fill:'both'
-      });
-      last={id,total,time,speed,start,end};
+      try {
+        animation=fill.animate([{transform:translate(start)},{transform:translate(end)}],{
+          id:'hl-playback-progress',pseudoElement:'::before',duration:(end-time)*1000/speed,fill:'both'
+        });
+        last={id,total,time,speed,start,end};
+      } catch {
+        // 当前渲染器不支持伪元素动画时，CSS 仍显示原生取样进度。
+        canAnimate=false;
+      }
     }
     const samples=new MutationObserver(refresh);
     samples.observe(rail,{attributes:true,attributeFilter:['class','style']});
     samples.observe(range,{attributes:true,attributeFilter:['value','max','step']});
     range.addEventListener('input',stop);
+    range.__hlPlayhead=playhead;
     refresh();
-    return {range,fill,refresh,dispose(){samples.disconnect();range.removeEventListener('input',stop);stop();}};
+    return {range,fill,refresh,dispose(){
+      samples.disconnect();range.removeEventListener('input',stop);stop();
+      if(range.__hlPlayhead===playhead) delete range.__hlPlayhead;
+    }};
   }
   // ============ 进度条留影 ============
   // 收起与展开播放页时，网易云卸下进度条，直到展开动画结束后约 0.3 秒才重建。
   // 卸下期间在原位放一份静止副本，真条回来后移除。副本不含 range 输入，歌词时钟读不到冻结的进度。
   function keepRail(footer,state) {
-    let wrapper=null,copy=null,progress;
+    let wrapper,lastRail,copy,progress;
     function check() {
       const rail=footer.querySelector('.slider-vinyl:not([data-hl-ghost])');
       const range=rail?.querySelector('input[type="range"]'),fill=rail?.querySelector('.track');
@@ -262,17 +277,20 @@ export function installPlayback(css) {
         progress=range && fill ? followProgress(rail,range,fill,state) : null;
       }
       if(rail) {
-        wrapper=rail.parentElement;
+        lastRail=rail;wrapper=rail.parentElement;
         copy?.remove();copy=null;
         return;
       }
       const stack=footer.querySelector('.vinyl-page-bar-wrapper')?.parentElement;
-      if(!wrapper || copy?.isConnected || !stack) return;
-      copy=wrapper.cloneNode(true);
+      if(!lastRail || copy?.isConnected || !stack) return;
+      const ghost=lastRail.cloneNode(false);
+      ghost.removeAttribute('id');ghost.setAttribute('data-hl-ghost','');
+      ghost.append(Object.assign(document.createElement('div'),{className:'track'}));
+      // 只留下滑轨的外观，避免复制网易云的输入框和播放事件节点。
+      copy=wrapper.isConnected ? ghost : wrapper.cloneNode(false);
       copy.inert=true;
-      copy.querySelectorAll('input').forEach(input=>input.remove());
-      copy.querySelector('.slider-vinyl')?.setAttribute('data-hl-ghost','');
-      stack.prepend(copy);
+      if(copy!==ghost) {copy.removeAttribute('id');copy.append(ghost);}
+      (wrapper.isConnected ? wrapper : stack).prepend(copy);
     }
     const observer=new MutationObserver(check);
     observer.observe(footer,{childList:true,subtree:true});
@@ -358,6 +376,7 @@ export function installPlayback(css) {
     for(let f=middle[fiber];f&&!store;f=f.return) store=f.memoizedProps?.store||f.memoizedProps?.value?.store;
     if(!store?.dispatch) return;
     state.controls=middle;
+    state.modeButtons?.forEach(button=>button.remove());
     state.store=store;
     state.volume?.group.remove();
     state.volume=mountVolume(footer,store);
@@ -398,6 +417,7 @@ export function installPlayback(css) {
       repeat.setAttribute('aria-pressed',String(mode==='playCycle'||mode==='playOneCycle'));
       repeat.toggleAttribute('data-single',mode==='playOneCycle');
     }
+    state.modeButtons=[shuffle,repeat];
     middle.prepend(shuffle);middle.append(repeat);
     middle.toggleAttribute('data-hl-modes',true);
     state.unsubscribe=store.subscribe(refresh);refresh();
@@ -661,8 +681,10 @@ export function installPlayback(css) {
   }
   function mount(layout) {
     const tabs = layout.querySelector('[class^="TrackDisplayContainer_"] > .tab-group');
-    if (!tabs) return;
+    const page=layout.closest('[class^="VinylPageContainer_"]');
+    if (!page) return;
     let state = mounts.get(layout);
+    if (state && state.page!==page) { unmount(layout,state);state=null; }
     if (!state) {
       const art = document.createElement('div');
       art.className = 'hl-artwork';
@@ -678,37 +700,35 @@ export function installPlayback(css) {
         try { localStorage.setItem('hl-playback-layout',preferred); } catch {}
         for (const [element, item] of mounts) {sync(element,item.select);item.railKeeper?.refresh();}
       };
-      state = {art,select,page:layout.closest('[class^="VinylPageContainer_"]')};
+      state = {art,select,page};
       mounts.set(layout,state);
     }
     if(state.tabs!==tabs) {
       state.tabTracker?.dispose();
-      state.tabs=tabs;state.tabTracker=bindTabs(tabs,state.page);
+      state.tabs=tabs;state.tabTracker=tabs ? bindTabs(tabs,page) : null;
     }
     if (state.art.parentNode !== layout) layout.insertBefore(state.art,layout.querySelector(':scope > .display'));
-    if (state.select.parentNode !== tabs.parentNode) tabs.after(state.select);
+    if (tabs && state.select.parentNode !== tabs.parentNode) tabs.after(state.select);
+    sync(layout,state.select);
     mountControls(layout,state);
     mountViews(layout,state);
-    sync(layout,state.select);
+  }
+  function unmount(layout,item) {
+    item.unsubscribe?.();
+    item.tabTracker?.dispose();
+    item.pageMotion?.dispose();
+    item.railKeeper?.dispose();
+    item.likeObserver?.disconnect();
+    clearTimeout(item.swap);
+    item.turn?.cancel();
+    for(const node of [item.art,item.select,item.actions,item.volume?.group,item.views?.group]) node?.remove();
+    item.modeButtons?.forEach(button=>button.remove());
+    for(const name of ['data-hl-player','data-hl-scene','data-hl-view']) item.page.removeAttribute(name);
+    document.body.removeAttribute('data-hl-queue-frame');
+    mounts.delete(layout);
   }
   function scan() {
-    for (const [layout,item] of mounts) {
-      if (layout.isConnected) continue;
-      item.unsubscribe?.();
-      item.tabTracker?.dispose();
-      item.pageMotion?.dispose();
-      item.railKeeper?.dispose();
-      item.likeObserver?.disconnect();
-      item.volume?.group.remove();
-      item.page?.removeAttribute('data-hl-player');
-      item.page?.removeAttribute('data-hl-scene');
-      item.page?.removeAttribute('data-hl-view');
-      document.body.removeAttribute('data-hl-queue-frame');
-      item.views?.group.remove();
-      clearTimeout(item.swap);
-      item.turn?.cancel();
-      mounts.delete(layout);
-    }
+    for (const [layout,item] of mounts) if (!layout.isConnected) unmount(layout,item);
     document.querySelectorAll(layoutSelector).forEach(mount);
   }
   let scheduled = false;

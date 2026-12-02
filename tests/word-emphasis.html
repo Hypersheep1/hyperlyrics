@@ -1,8 +1,8 @@
 <!doctype html>
 <!--
   [INPUT]: 用合成 YRC 和播放器时钟驱动生产歌词渲染器及长音绘制。
-  [OUTPUT]: 逐帧检查相邻字形亮度、换行、普通短词、收尾及减少动态效果。
-  [POS]: 浏览器采样实际排版字形的填色与上浮。测试不请求歌曲。
+  [OUTPUT]: 逐帧检查整句非线性波前、词界速度、换行与播放状态。
+  [POS]: 浏览器读取实际文字排版与渐变。测试不请求歌曲。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
 <html lang="zh-CN">
@@ -32,108 +32,78 @@ async function verify() {
   list.__reactFiberTest={memoizedProps:{store:{getState:()=>state},lyricLines:[]},memoizedState:{memoizedState:{deps:[stream]}}};
   // 中间三个单字采用《慢慢喜欢你》原唱第一组的实际时长。
   const lyrics='[0,12001](0,1100,0)Butterflies (1100,1400,0)光 (2500,1200,0)飞 (3700,1400,0)潮汐 (5900,300,0)go '+
-    '(6940,560,0)书(7500,510,0)里(8010,520,0)光 (9000,500,0)字 (9600,420,0)mor(10020,430,0)ning (11000,420,0)we (11420,430,0)are';
+    '(6940,560,0)书(7500,510,0)里(8010,520,0)光 (8800,500,0)字 (9600,330,0)mor(10020,430,0)ning (11000,500,0)we (11420,430,0)are';
   const load=async()=>({json:async()=>({yrc:{lyric:lyrics}})});
   Function('location','fetch','('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')({protocol:'orpheus:'},load);
   const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
-  for(let i=0;i<20 && !document.querySelector('.hl-word');i++) await paint();
-  const [latin,chinese,next,pair,quick,firstChar,secondChar,thirdChar,isolated,syllable,ending,normalA,normalB]=document.querySelectorAll('.hl-word');
-  check(latin?.textContent==='Butterflies ' && quick?.textContent.trim()==='go','逐词时间戳未匹配原文');
-  const glyphs=word=>[...word.querySelectorAll('.hl-emphasis-run > span')];
-  check([quick,isolated,normalA,normalB].every(w=>!glyphs(w).length),'快词、独立短音或两个普通英文词产生额外波浪');
-  check([firstChar,secondChar,thirdChar,syllable,ending].every(w=>Boolean(glyphs(w).length)===!reduced),'连续短音之间的慢唱组未产生波浪');
-  const letters=glyphs(latin), held=glyphs(chinese)[0];
-  check(reduced ? !letters.length && !held : letters.length===11 && held,'英文或中文长音的逐字波浪与动态偏好不符');
-  // 从浏览器实际应用的渐变色标、图像尺寸和偏移反推各字形中心的白色覆盖率。
-  function centerFill(glyph) {
-    const style=getComputedStyle(glyph);
-    const stops=[...style.backgroundImage.matchAll(/(-?[\d.]+)%/g)].map(m=>Number(m[1])/100);
-    const scale=parseFloat(style.backgroundSize)/100;
-    const offset=parseFloat(style.backgroundPositionX)/100;
-    const center=(.5/scale)+offset*(1-1/scale);
-    return Math.max(0,Math.min(1,(stops[1]-center)/(stops[1]-stops[0])));
+  async function untilReady(){for(let i=0;i<40 && !document.querySelector('.hl-words');i++)await paint();}
+  await untilReady();
+  const layer=document.querySelector('.hl-words');
+  check(layer?.textContent==='Butterflies 光 飞 潮汐 go 书里光 字 morning we are','逐词时间没有匹配原文');
+  const words=[...layer.children], word=text=>words.find(w=>w.textContent.trim()===text);
+  const slow=word('Butterflies 光 飞 潮汐'), chinese=word('书里光'), quick=word('go');
+  check(quick?.classList.contains('hl-word'),'独立短词没有沿用逐词填色');
+  function position(t){slider.value=t/1000;sendTime({current:t/1000});}
+  async function sample(t){position(t);await paint();await paint();}
+  if(reduced){
+    await sample(7200);
+    check(!layer.querySelector('.hl-phrase') && word('书')?.dataset.fill==='partial' && word('里')?.dataset.fill==='dim','减少动态时没有按原时标填色');
+    await sample(400);
+    check(word('Butterflies').dataset.fill==='partial' && word('书').dataset.fill==='dim','回拖未重绘');
+    return;
   }
-  function checkFront(glyphs,label) {
-    const fills=glyphs.map(centerFill);
-    check(fills.every((value,i)=>Number.isFinite(value) && (!i || value<=fills[i-1]+.001)),label+' 的波前在边界折返');
-    const partial=fills.filter(f=>f>.01 && f<.99).length;
-    check(partial>=2,label+' 同一帧只有一个字形处于明暗过渡');
-    return fills;
+  for(const phrase of [slow,chinese,word('morning'),word('we are')]){
+    check(phrase?.classList.contains('hl-phrase') && phrase.childNodes.length===1 && phrase.firstChild.nodeType===Node.TEXT_NODE,'相邻慢唱词没有共用同一段原文和波前');
+    check(getComputedStyle(phrase).transform==='none' && getComputedStyle(phrase).top==='auto','字形基线发生位移');
   }
-  function position(t) {
-    slider.value=t/1000;
-    sendTime({current:t/1000});
+  const front=element=>parseFloat(element.style.getPropertyValue('--hl-front'));
+  // 从实际字宽推算词界在整段中的位置。
+  function fraction(phrase,offset){
+    const r=document.createRange(),n=phrase.firstChild;
+    const w=()=>[...r.getClientRects()].reduce((sum,x)=>sum+x.width,0);
+    r.setStart(n,0);r.setEnd(n,n.length);const width=w();
+    r.setEnd(n,offset);
+    return w()/width*100;
   }
-  async function sample(t) {position(t);await paint();}
-  const rise=glyph=>Math.abs(parseFloat(glyph.style.top)||0);
-  await sample(500);
-  check(latin.dataset.fill==='partial' && chinese.dataset.fill==='dim','提前点亮下一个词');
-  if(!reduced) {
-    const fills=checkFront(letters,'英文');
-    check(fills[0]===1 && fills.at(-1)===0,'英文没有从左向右点亮');
-    result.dataset.centers=fills.map(v=>Math.round(v*100)).join(',');
-    latin.firstElementChild.style.maxWidth='4ch';
-    const breaks=letters.map(g=>g.offsetTop);
-    check(Math.max(...breaks)-Math.min(...breaks)>10,'没有产生英文换行');
-    checkFront(letters,'换行英文');
-    latin.firstElementChild.style.removeProperty('max-width');
-    check(letters[0].style.transform!=='none' && letters.at(-1).style.transform==='none','英文各字母同时跳起');
-  }
-  await sample(1800);
-  check(latin.dataset.fill==='lit' && chinese.dataset.fill==='partial','长音内的填色不随时钟推进');
-  await sample(2492);
-  const last=reduced?0:rise(held);
-  await sample(2508);
-  const first=reduced?0:rise(held);
-  check(chinese.dataset.fill==='lit' && next.dataset.fill==='partial','相邻唱词交接时发生断层');
-  if(!reduced) {
-    check(last>.03 && first>=last*.9,'词尾上浮在一帧内归零');
-    let previous=first;
-    for(let t=2540;t<=2940;t+=40) {
-      await sample(t);
-      const current=rise(held);
-      check(current<=previous+.001 && previous-current<.032,'词尾没有平滑回落');
-      previous=current;
-    }
-    check(previous===0 && held.style.textShadow==='','尾音未在休止前收束');
-  } else {
-    check(!document.querySelector('.hl-emphasis-run') && parseFloat(next.style.getPropertyValue('--lit'))>0,'减少动态效果下的静态逐词填色丢失');
-  }
-  await sample(4400);
-  if(!reduced) checkFront(glyphs(pair),'中文');
+  await sample(60);const early=front(slow);
+  await sample(140);const earlySpeed=(front(slow)-early)/80;
+  await sample(580);const mid=front(slow);
+  await sample(660);const midSpeed=(front(slow)-mid)/80;
+  check(Number.isFinite(midSpeed) && midSpeed>earlySpeed*1.4,'长音波前仍匀速或停止');
+  await sample(7490);const left=front(chinese);
+  await sample(7500);const cross=front(chinese);
+  await sample(7510);const right=front(chinese);
+  check(Math.abs(cross-fraction(chinese,1))<1 && cross>left && right>cross,'波前未按时连续穿过两个单字');
+  check(Math.abs((right-cross)/(cross-left)-1)<.12,'波前在词界重新起步');
+  const half=parseFloat(chinese.style.getPropertyValue('--hl-feather'));
+  check(half>0 && cross-half < fraction(chinese,1)/2 && cross+half > (fraction(chinese,1)+fraction(chinese,2))/2,'词界两侧没有同时处于亮暗过渡');
+  const paragraph=slow.closest('p');
+  paragraph.style.width='5ch';
+  await sample(2500);
+  const r=document.createRange();r.selectNodeContents(slow);
+  check(r.getClientRects().length>1 && Number.isFinite(front(slow)),'自然换行后波前丢失');
+  paragraph.style.removeProperty('width');
   await sample(5500);
-  check(pair.dataset.fill==='lit' && quick.dataset.fill==='dim','休止时提前点亮下一词');
-  await sample(7490);
-  check(firstChar.dataset.fill==='partial' && secondChar.dataset.fill==='dim','第一段内提前点亮第二个单字');
-  await sample(7540);
-  check(firstChar.dataset.fill==='lit' && secondChar.dataset.fill==='partial' && thirdChar.dataset.fill==='dim','相邻单字失去原始起止');
-  if(!reduced) check(rise(glyphs(firstChar)[0])>0 && rise(glyphs(secondChar)[0])>0,'连续单字的波浪没有在边界接力');
-  await sample(10010);
-  check(syllable.dataset.fill==='partial' && ending.dataset.fill==='dim','过早扫入后一音节');
-  await sample(10040);
-  check(syllable.dataset.fill==='lit' && ending.dataset.fill==='partial','音节交接偏离时间戳');
-  // 以 0.5 倍速播放。网易云时钟每 180 毫秒推送，其间在两个渲染帧读到连续值。
-  state.playing.playingState=2;
-  state.playing.playingSpeed=.5;
-  position(2400);
-  const began=performance.now(), positions=new Set();
-  let sent=began;
-  while(performance.now()-began<1100) {
-    await paint();
-    const now=performance.now();
-    if(now-sent>=180) { position(2400+(now-began)*.5); sent=now; }
-    if(chinese.dataset.fill==='lit' && next.dataset.fill==='partial') {
-      positions.add(reduced ? next.style.getPropertyValue('--lit') : held.style.top);
-    }
+  check(slow.dataset.fill==='lit' && quick.dataset.fill==='dim' && chinese.dataset.fill==='dim','休止时波前越过了停顿');
+  await sample(7560);
+  const held=front(chinese);
+  await new Promise(r=>setTimeout(r,100));
+  check(front(chinese)===held,'暂停时高亮仍在移动');
+  state.playing.playingState=2;state.playing.playingSpeed=.5;
+  position(7130);
+  const began=performance.now(),steps=new Set();let sent=began;
+  while(performance.now()-began<750){
+    await paint();const now=performance.now();
+    if(now-sent>=200){position(7130+(now-began)*.5);sent=now;}
+    steps.add(front(chinese));
   }
-  check(positions.size>=8,'两次音频推送间缺少连续的动画帧');
-  result.dataset.samples=String(positions.size);
-  result.dataset.rise=[last,first].join(',');
+  check(steps.size>=12,'半速播放在两次时钟推送之间没有连续高亮');
   state.playing.playingState=1;
-  await sample(600);
-  check(latin.dataset.fill==='partial' && chinese.dataset.fill==='dim','向后定位留下未来字形高亮');
+  await sample(500);
+  check(slow.dataset.fill==='partial' && chinese.dataset.fill==='dim','向后定位留下未来唱词的亮色');
+  result.dataset.samples=steps.size;
 }
-try {await verify();result.dataset.status='passed';result.textContent='通过：中英文柔和波前、换行、休止、交接、半速播放和回拖';}
+try {await verify();result.dataset.status='passed';result.textContent='通过：整段亮色连续跨过词界，覆盖换行、休止、暂停、半速和回拖';}
 catch(e){result.dataset.status='failed';result.textContent=e.message;}
 </script>
 </html>

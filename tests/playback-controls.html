@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证播放进度、顶部标签、译文、侧栏切换及选中圆位移。
+  [OUTPUT]: 验证播放进度与歌词定位在分批挂载和替换后恢复。覆盖标签、译文与侧栏切换。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -20,6 +20,7 @@
 import { installPlayback } from '../src/playback.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
 import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { createWordEmphasis } from '../src/word-emphasis.mjs';
 
 const query = selector => document.querySelector(selector);
 const paint = () => new Promise(requestAnimationFrame);
@@ -235,11 +236,78 @@ async function verify() {
   check(page.dataset.hlView === 'lyrics', '在原生侧栏关闭队列后未能恢复歌词');
 }
 
+// 歌词列表、页脚和标签分批挂载。原生播放状态先出现在页脚。
+async function verifyRemount() {
+  const frame=document.createElement('iframe');
+  frame.width=900; frame.height=540; document.body.append(frame);
+  try {
+    const win=frame.contentWindow, doc=win.document;
+    doc.body.innerHTML='<main class="VinylPageContainer_test"><div><section class="VinylPageLayoutContainer_test"><div class="display"><div class="TrackDisplayContainer_test"><div class="area lyric-mode" style="height:300px"><ul class="lyric"><li class="line" data-time="1"><p>第一句</p></li><li class="line" data-time="4"><p>第二句</p></li></ul></div></div></div></section></div><div class="page-footer"><div class="rail-wrapper"><div class="slider-vinyl"><div class="track"></div><span class="thumb"></span><input type="range" max="100" min="0" step=".1" value="1"></div></div><div class="vinyl-page-bar-wrapper"><div class="middle"></div></div></div></main>';
+    const range=()=>doc.querySelector('.slider-vinyl input');
+    const page=doc.querySelector('main'), layout=doc.querySelector('section');
+    const playing={resourceTrackId:'7',playingState:2,playingVolume:.2,playingMode:'playOrder'};
+    const seeks=[];
+    const store={getState:()=>({playing}),subscribe:()=>()=>{},dispatch(action){
+      if(action.type==='playing/setPlayingPosition'){seeks.push(action.payload.duration);range().value=action.payload.duration;}
+    }};
+    doc.querySelector('.middle').__reactFiberTest={memoizedProps:{store}};
+    const rules=playbackStyle({miniIcon:'',transport:'',speakers:''});
+    win.Function('location','localStorage','css','('+installPlayback.toString()+')(css)')({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
+    const lyrics='[1000,3000](1000,3000,0)第一句\n[4000,4000](4000,4000,0)第二句';
+    win.Function('location','fetch','('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')(
+      {protocol:'orpheus:'},async()=>({json:async()=>({yrc:{lyric:lyrics}})}));
+    const nextFrame=()=>new Promise(r=>win.requestAnimationFrame(r));
+    async function until(test){const until=performance.now()+1200;while(!test() && performance.now()<until)await nextFrame();return test();}
+    const button=()=>layout.querySelector('.hl-stage .hl-line[data-time="4"]');
+    const styled=()=>win.getComputedStyle(doc.querySelector('.slider-vinyl:not([data-hl-ghost]) .thumb')).opacity==='0';
+    await until(()=>styled() && button());
+    if(!win.matchMedia('(prefers-reduced-motion:reduce)').matches) {
+      const front=()=>parseFloat(layout.querySelector('.hl-phrase')?.style.getPropertyValue('--hl-front'));
+      check(await until(()=>Number.isFinite(front())),'页脚时钟未驱动慢唱渐变');
+      const start=front();await wait(150);
+      check(front()>start && range().valueAsNumber===1,'歌词在原生进度的两次读数之间停住了');
+    }
+    if(button())button().click();
+    check(styled() && seeks.at(-1)===4,'标签晚挂载或仅页脚就绪时，进度条或歌词定位未接管（样式 '+styled()+'，定位 '+seeks.length+'）');
+    const tabs=doc.createElement('ul'); tabs.className='tab-group'; tabs.innerHTML='<li class="tab active">歌词</li>'; layout.querySelector('.area').before(tabs);
+    await until(()=>layout.querySelector('.hl-views'));
+    for(let i=0;i<5;i++) {
+      const oldStage=layout.querySelector('.hl-stage'), wrapper=doc.querySelector('.slider-vinyl:not([data-hl-ghost])').parentElement;
+      const replacement=wrapper.cloneNode(true);
+      if(i===2) replacement.querySelector('.track').animate=()=>{throw new win.DOMException('不支持伪元素动画','NotSupportedError');};
+      oldStage.remove();wrapper.remove();
+      await nextFrame();
+      const ghost=doc.querySelector('[data-hl-ghost]');
+      check(ghost && !ghost.querySelector('input') && !ghost.closest('input'),'静态进度副本抢占原生输入');
+      page.querySelector('.vinyl-page-bar-wrapper').before(replacement);
+      check(await until(()=>button() && styled() && !doc.querySelector('[data-hl-ghost]')),'替换进度条及歌词舞台后未恢复');
+      const liveInput=range(); liveInput.value=1;
+      liveInput.dispatchEvent(new win.Event('input',{bubbles:true}));
+      const before=seeks.length;
+      button().click();
+      check(seeks.length===before+1 && seeks.at(-1)===4,'拖动后歌词未向当前播放器提交一次定位');
+    }
+    const newPage=doc.createElement('main');newPage.className=page.className;
+    const nextFooter=page.querySelector('.page-footer').cloneNode(true);
+    for(const node of nextFooter.querySelectorAll('.hl-mode,.hl-volume')) node.remove();
+    let newSeeks=0;
+    nextFooter.querySelector('.middle').__reactFiberTest={memoizedProps:{store:{...store,dispatch(action){
+      if(action.type==='playing/setPlayingPosition') newSeeks++;
+    }}}};
+    page.hidden=true;
+    newPage.append(layout.parentNode,nextFooter);doc.body.append(newPage);
+    check(await until(()=>newPage.hasAttribute('data-hl-player') && nextFooter.querySelector('.hl-repeat')),'播放布局换到新页面后未重新挂载');
+    button().click();
+    check(newSeeks===1 && nextFooter.querySelectorAll('.hl-mode').length===2,'歌词定位或播放键仍绑定旧页面');
+  } finally {frame.remove();}
+}
+
 const result = query('#result');
 try {
   Function('location', '(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
   await verify();
   await verifyProgress();
+  await verifyRemount();
   result.dataset.status = 'passed';
   result.textContent = '播放进度、翻译开关、双向滑动与视图恢复均通过';
 } catch (error) {

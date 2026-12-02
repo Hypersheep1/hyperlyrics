@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供长音绘制。
- * [OUTPUT]: installLyricMotion 按原始时间片绘制填色、慢唱交接和长音收尾。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
+ * [INPUT]: 网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
+ * [OUTPUT]: installLyricMotion 挂载歌词和连续的慢唱渐变。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
  * [POS]: 播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,7 +12,6 @@ export function installLyricMotion(createWordEmphasis) {
   }
   const sheet = document.createElement('style');
   sheet.id = 'hl-motion-style';
-  const slider='[class^="VinylPageContainer_"][data-hl-player] .slider-vinyl';
   sheet.textContent = `
     [data-hl-layout] {--hl-size:clamp(18px,min(5.12vh,9.2vw),72px);}
     [data-hl-layout] [class^="TrackDisplayContainer_"] {
@@ -23,30 +22,16 @@ export function installLyricMotion(createWordEmphasis) {
     [data-hl-layout] .hl-layout-select {grid-column:2;grid-row:1;justify-self:end;max-width:100%;}
     [data-hl-layout="portrait"] [class^="TrackDisplayContainer_"] {row-gap:2px;}
     [data-hl-layout] .hl-words {pointer-events:none;color:#ffffff59;}
-    [data-hl-layout] .hl-word[data-fill="lit"] {color:white;}
+    [data-hl-layout] .hl-words > [data-fill="lit"] {color:white;}
+    [data-hl-layout] .hl-phrase[data-fill="partial"] {
+      color:transparent;-webkit-box-decoration-break:slice;box-decoration-break:slice;
+      background-image:linear-gradient(90deg,white calc(var(--hl-front) - var(--hl-feather)),
+        #ffffffe6 calc(var(--hl-front) - var(--hl-feather)/2),#ffffff73 calc(var(--hl-front) + var(--hl-feather)/2),
+        #ffffff59 calc(var(--hl-front) + var(--hl-feather)));
+      -webkit-background-clip:text;background-clip:text;}
     [data-hl-layout] .hl-word[data-fill="partial"] {
       background:linear-gradient(to right,white var(--lit),transparent var(--lit));
       -webkit-background-clip:text;background-clip:text;}
-    ${slider} {--hl-rail-height:6.25px;top:0!important;bottom:auto!important;
-      height:var(--hl-rail-height)!important;background:transparent!important;}
-    [class^="VinylPageContainer_"][data-hl-player="portrait"] .slider-vinyl {--hl-rail-height:10px;}
-    ${slider}::before,${slider}::after {
-      position:absolute;display:block!important;top:100%;width:auto!important;height:auto!important;background:none!important;margin-top:4px;color:#ffffff60;font:500 10px/1.2 system-ui;pointer-events:none;}
-    ${slider}::before {left:0;content:attr(data-hl-elapsed);}
-    ${slider}::after {right:0;content:attr(data-hl-remaining);}
-    ${slider} .track {position:absolute;top:50%;left:0;width:100%!important;height:100%!important;
-      transform:translateY(-50%);overflow:hidden;border-radius:999px;background:#ffffff3b!important;opacity:1!important;
-      transition:height .32s cubic-bezier(.22,.72,.28,1),background-color .32s ease-out;}
-    ${slider} .track::before {content:"";display:block;height:100%;width:100%;transform:translateX(calc(var(--hl-seek-progress,var(--track-precent,0%)) - 100%));
-      background:#ffffffa8;transition:background-color .32s ease-out;}
-    ${slider}:is(:active,.dragging) .track::before {transform:translateX(calc(var(--track-precent,0%) - 100%))!important;}
-    ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track {height:200%!important;background:#ffffff73!important;}
-    ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track::before {background:white;}
-    ${slider} :is(.cache,.dots,.thumb) {opacity:0;}
-    ${slider} .dots {position:absolute;inset:-6px 0;}
-    @media (prefers-reduced-motion:reduce) {
-      ${slider} .track,${slider} .track::before {transition:none;}
-    }
     [data-hl-layout] > .display:has(.hl-stage) {overflow:visible;}
     @property --hl-line-end {syntax:'<length>';inherits:true;initial-value:0px;}
     .hl-stage {--hl-line-end:clamp(14px,2.8vh,24px);--hl-bleed:calc(var(--hl-size)*.5);position:absolute;inset:0;inset-inline:calc(0px - var(--hl-bleed));overflow:hidden;color:white;font-size:var(--hl-size);
@@ -102,7 +87,7 @@ export function installLyricMotion(createWordEmphasis) {
   const creditText=new Set();
   const timedLines=new Map();
   let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, bridging = false;
-  let row, overlay, words = [], lastCheck = -Infinity, pendingSeek;
+  let row, overlay, paintWords, lastCheck = -Infinity, pendingSeek;
   function timedLine(key,at) {
     let nearest;
     for(const line of timedLines.get(key)??[]) {
@@ -118,7 +103,7 @@ export function installLyricMotion(createWordEmphasis) {
       geometryDirty=true;
     }
     overlay = null;
-    words = [];
+    paintWords = null;
   }
   async function changeTrack(id) {
     track = id;
@@ -165,7 +150,7 @@ export function installLyricMotion(createWordEmphasis) {
       dirty=true;
     } catch { /* 无逐词数据时沿用行级高亮。 */ }
   }
-  function connect(node) {
+  function connect(node,footer) {
     subscription?.unsubscribe();
     subscription = store = null;
     clockNode = node;
@@ -176,7 +161,8 @@ export function installLyricMotion(createWordEmphasis) {
     const key = Object.keys(node).find(k=>k.startsWith('__reactInternal')||k.startsWith('__reactFiber'));
     for(let f=node[key];f;f=f.return) {
       const p=f.memoizedProps;
-      store ||= p?.store || p?.value?.store;
+      const candidate=p?.store || p?.value?.store;
+      if(candidate?.getState) store ||= candidate;
       for(let h=f.memoizedState;h;h=h.next) {
         for(const dep of h.memoizedState?.deps || []) {
           if(dep?.getState) store ||= dep;
@@ -192,10 +178,19 @@ export function installLyricMotion(createWordEmphasis) {
         }
       }
     }
+    if(!store?.dispatch) store=footerStore(footer) || store;
+  }
+  function footerStore(footer) {
+    if(!footer) return;
+    const key=Object.keys(footer).find(k=>k.startsWith('__reactInternal') || k.startsWith('__reactFiber'));
+    for(let f=footer[key];f;f=f.return) {
+      const candidate=f.memoizedProps?.store || f.memoizedProps?.value?.store;
+      if(candidate?.dispatch && candidate.getState) return candidate;
+    }
   }
   function attachWords(active) {
     const paragraph=active?.querySelector('p');
-    if (!paragraph || !timedLines.size) return;
+    if (!paragraph || !timedLines.size || !createWordEmphasis) return;
     const text=paragraph.textContent;
     const key=normalize(text);
     const time=Number(active.dataset.time)*1000;
@@ -216,17 +211,13 @@ export function installLyricMotion(createWordEmphasis) {
       if(consumed!==target) return;
       if(i===parts.length-1) pos=chars.length;
       else while(pos<chars.length && !normalize(chars[pos]) && !/[（(“‘「『【]/u.test(chars[pos])) pos++;
-      const span=document.createElement('span');
-      span.className='hl-word';
-      span.textContent=chars.slice(start,pos).join('');
-      layer.append(span);
-      entries.push({...part,span,emphasis:createWordEmphasis?.(span,part.duration,parts,i)});
+      entries.push({...part,text:chars.slice(start,pos).join('')});
     }
     if(!entries.length) return;
+    paintWords=createWordEmphasis(layer,entries);
     paragraph.classList.add('hl-singing');
     paragraph.replaceChildren(layer);
     overlay=layer;
-    words=entries;
     geometryDirty=true;
   }
   function setActiveRow(active) {
@@ -254,6 +245,7 @@ export function installLyricMotion(createWordEmphasis) {
     stage?.removeAttribute('data-seek-motion');
   }
   reducedMotion.addEventListener('change',event=>{
+    clearWords();row=null;
     if(!event.matches) return;
     stopSeekMotion();
     if(returning) {cancelReturn();show(index,{snap:true});}
@@ -382,7 +374,9 @@ export function installLyricMotion(createWordEmphasis) {
   function seekLine(button) {
     const next=entries.findIndex(item=>item.button===button);
     const entry=entries[next];
-    if(!entry || !store?.dispatch) return;
+    if(!entry) return;
+    store=footerStore(button.closest('[data-hl-player]')?.querySelector('.page-footer .middle')) || store;
+    if(!store?.dispatch) return;
     const state=store.getState().playing;
     const seconds=entry.time/1000;
     const start=Number(state.freeTrialInfo?.start)||0;
@@ -423,7 +417,7 @@ export function installLyricMotion(createWordEmphasis) {
   }
   function stageRow(layout,time,now) {
     const list=layout?.querySelector('.area.lyric-mode ul.lyric');
-    if(list!==sourceList) {
+    if(list!==sourceList || (list && !stage?.isConnected)) {
       resetStage();
       if(!list) return;
       sourceList=list;
@@ -727,7 +721,7 @@ export function installLyricMotion(createWordEmphasis) {
     const slider=range?.valueAsNumber*1000;
     // 暂停时重新进入歌词页，原生时钟要到下一次播放才发布数值。
     if(Number.isFinite(slider) && (!Number.isFinite(position)||Math.abs(position-slider)>(running?1250:180))) {
-      position=slider;
+      position=running && range.__hlPlayhead ? range.__hlPlayhead(state.resourceTrackId)*1000 : slider;
     }
     if(pendingSeek && (!state || pendingSeek.trackId!==state.resourceTrackId)) releaseSeek();
     if(pendingSeek) {
@@ -761,18 +755,20 @@ export function installLyricMotion(createWordEmphasis) {
     const browseExpired=lastCheck<manualUntil && now>=manualUntil;
     if (now-lastCheck>=32 || browseExpired) {
       lastCheck=now;
-      const layout=document.querySelector('[data-hl-layout]');
+      const layouts=document.querySelectorAll('[data-hl-layout]');
+      const layout=layouts.length<2?layouts[0]:Array.from(layouts).reverse().find(el=>el.clientWidth && el.clientHeight);
       const panel=layout?.querySelector('[class^="ScrollableLyricDisplayContainer_"]') ||
         layout?.querySelector('.area.lyric-mode ul.lyric');
-      const source = panel || layout?.closest('[class^="VinylPageContainer_"]')?.querySelector('.page-footer .middle');
+      const footer=layout?.closest('[class^="VinylPageContainer_"]')?.querySelector('.page-footer');
+      const source=panel || footer?.querySelector('.middle');
       if(source!==clockNode || (source && (!store || (panel && !subscription)) && now-lastConnect>=1000)) {
         lastConnect=now;
-        connect(source);
+        connect(source,footer?.querySelector('.middle'));
       }
       const playing=store?.getState?.().playing;
       const id=String(playing?.resourceTrackId||'');
       if (id!==track) changeTrack(id);
-      range=layout?.closest('[class^="VinylPageContainer_"]')?.querySelector('.page-footer .slider-vinyl input[type="range"]');
+      range=footer?.querySelector('.slider-vinyl:not([data-hl-ghost]) input[type="range"]');
       const position=positionAt(now,playing);
       updateTimes(position/1000,playing?.resourceDuration);
       setActiveRow(stageRow(layout,position,now));
@@ -781,18 +777,7 @@ export function installLyricMotion(createWordEmphasis) {
     advanceReturn(now);
     const state=store?.getState?.().playing;
     const time=positionAt(now,state);
-    if(Number.isFinite(time)) for(const word of words) {
-      const elapsed=time-word.at;
-      const amount=Math.max(0,Math.min(1,elapsed/Math.max(1,word.duration)));
-      const release=word.emphasis ? Math.max(0,Math.min(1,(elapsed-word.duration)/320)) : 0;
-      if(word.amount===amount && word.release===release) continue;
-      const fill=amount===0?'dim':amount===1?'lit':'partial';
-      if(word.span.dataset.fill!==fill) word.span.dataset.fill=fill;
-      if(word.emphasis) word.emphasis(amount,release);
-      else word.span.style.setProperty('--lit',(amount*100).toFixed(1)+'%');
-      word.amount=amount;
-      word.release=release;
-    }
+    if(Number.isFinite(time)) paintWords?.(time,stage?.hasAttribute('data-live-resize')?wrapWidth:width);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

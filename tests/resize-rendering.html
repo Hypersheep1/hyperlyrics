@@ -66,7 +66,7 @@ async function run() {
     row.className = 'line'; row.dataset.time = i;
     row.innerHTML = '<p>一行示例歌词</p>'; list.append(row);
   }
-  image.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>');
+  image.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#888"/></svg>');
   await image.decode();
   const beats = {
     start() {readings.starts++; readings.listening=true;}, stop() {readings.listening=false;},
@@ -86,6 +86,38 @@ async function run() {
   check(Math.abs(rebound - (reduced ? 0 : -.4)) < 1e-5, '着色器的回弹方向或减少动态状态不符');
   clock.advance(110);
   await paint();
+  // 同色封面没有可移动的色块。相同坐标在有拍、无拍时必须逐像素相同。
+  function beatPixels(impact) {
+    for(const key of ['pulse','energy','rebound']) gl.uniform1f(gl.getUniformLocation(program,key),impact);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    const bytes=new Uint8Array(canvas.width*canvas.height*4);
+    gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+    return bytes;
+  }
+  const still=beatPixels(0);
+  check(still.some((v,i)=>i%4===0 && v>20),'无法采样封面亮度');
+  check(beatPixels(.75).every((v,i)=>still[i]===v),'鼓点改变了纯色背景的明度');
+  // 同一张双色测试封面必须往相反方向弹动，才能同时满足纯色不闪和网格有位移。
+  const colored=document.createElement('canvas');
+  colored.width=4;colored.height=4;
+  const ctx=colored.getContext('2d');
+  ctx.fillStyle='#235992';ctx.fillRect(0,0,4,2);
+  ctx.fillStyle='#e1844a';ctx.fillRect(0,2,4,2);
+  const unit=gl.getParameter(gl.ACTIVE_TEXTURE);
+  const texture=gl.createTexture(), original=[];
+  for(let i=0;i<2;i++) {
+    gl.activeTexture(gl.TEXTURE0+i);
+    original.push(gl.getParameter(gl.TEXTURE_BINDING_2D));
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+  }
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,colored);
+  const center=beatPixels(0), up=beatPixels(.75), back=beatPixels(-.4);
+  let reversing=0;
+  for(let i=0;i<center.length;i+=4) if((up[i]-center[i])*(back[i]-center[i])<0) reversing++;
+  check(reversing>canvas.width*canvas.height*.05,'鼓点没有推动既有色块弹起并回落');
+  original.forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);});
+  gl.activeTexture(unit);gl.deleteTexture(texture);beatPixels(rebound);
   count(stage,'clientHeight',Element.prototype,() => readings.height++);
   for (const key of ['width','height']) count(canvas,key,HTMLCanvasElement.prototype,null,() => readings.allocations++);
   const idleUntil = performance.now() + 350;
