@@ -4,7 +4,7 @@
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键切换歌词栏与播放列表，队列气泡指向队列键。
  *           左栏平移只由页面根节点的 --hl-shift 驱动。网易云卸下进度条期间原位保留静止副本。歌词布局在「更多」菜单中选择。
  *           原生悬浮窗就绪时经绑定 hlGlassState 上报标签锚点，经 __hlGlassTap 执行回传点击。视图键始终由网页绘制。
- * [POS]: apply-fonts.mjs 在页面中调用。再次接管时复用视图并更新样式表。
+ * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function installPlayback(css) {
@@ -13,14 +13,16 @@ export function installPlayback(css) {
     document.addEventListener('DOMContentLoaded', () => installPlayback(css), { once: true });
     return;
   }
+  const controlsVersion = '2';
   const existingStyle = document.getElementById('hl-playback-style');
   if (existingStyle) {
-    if (existingStyle.textContent !== css) existingStyle.textContent = css;
+    if (existingStyle.dataset.controlsVersion === controlsVersion && existingStyle.textContent !== css) existingStyle.textContent = css;
     return;
   }
   const layoutSelector = '[class^="VinylPageLayoutContainer_"]';
   const style = document.createElement('style');
   style.id = 'hl-playback-style';
+  style.dataset.controlsVersion = controlsVersion;
   style.textContent = css;
   document.head.append(style);
   const mounts = new Map();

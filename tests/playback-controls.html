@@ -50,7 +50,18 @@ query('[data-testid="tid_playbar_playlist_btn"]').onclick = () => {
 async function verify() {
   const css = playbackStyle({miniIcon:'', transport:'', speakers:''});
   const install = Function('location','localStorage','css','(' + installPlayback.toString() + ')(css)');
-  install({protocol:'orpheus:'}, {getItem:() => null, setItem() {}}, css);
+  const mount = rules => install({protocol:'orpheus:'}, {getItem:() => null, setItem() {}}, rules);
+  const legacy = document.createElement('style');
+  legacy.id = 'hl-playback-style';
+  legacy.textContent = '.legacy {}';
+  document.head.append(legacy);
+  mount(css);
+  check(legacy.textContent === '.legacy {}', '新样式覆盖了旧控件');
+  legacy.remove();
+  mount(css);
+  const updated = css + '\n/* 热更新 */';
+  mount(updated);
+  check(query('#hl-playback-style').textContent === updated, '相同控件结构未能更新样式');
   await paint();
   await paint();
 
