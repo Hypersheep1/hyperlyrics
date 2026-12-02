@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 加载播放页使用的背景和歌词渲染器。色场使用真实 WebGL。
-  [OUTPUT]: 记录缩放期间的画布重分配、节拍订阅与歌词高度读取。
+  [OUTPUT]: 记录缩放期间的画布重分配、节拍订阅与歌词高度读取。核对着色器的回弹与减少动态。
   [POS]: 检查连续尺寸变化和停稳后的恢复。实机拖窗单独验证。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -50,7 +50,7 @@ async function run() {
   await image.decode();
   const beats = {
     start() {readings.listening=true;}, stop() {readings.listening=false;},
-    read() {return {pulse:0,energy:0};}
+    read() {return {pulse:0,energy:0,rebound:-.4};}
   };
   for (const render of [installLyricMotion,installBackdrop])
     Function('location','createBeatTap','(' + render.toString() + ')(createBeatTap)')({protocol:'orpheus:'}, () => beats);
@@ -58,6 +58,9 @@ async function run() {
   while ((!layout.closest('main').hasAttribute('data-hl-painted') || !layout.querySelector('[aria-current="true"]')) && performance.now() < deadline) await paint();
   check(layout.closest('main').hasAttribute('data-hl-painted'), '背景没有完成首帧');
   const stage = layout.querySelector('.hl-stage'), canvas = layout.querySelector('canvas.hl-backdrop');
+  const gl = canvas.getContext('webgl'), program = gl.getParameter(gl.CURRENT_PROGRAM);
+  const rebound = gl.getUniform(program, gl.getUniformLocation(program,'rebound'));
+  check(Math.abs(rebound - (reduced ? 0 : -.4)) < 1e-5, '着色器的回弹方向或减少动态状态不符');
   count(stage,'clientHeight',Element.prototype,() => readings.height++);
   for (const key of ['width','height']) count(canvas,key,HTMLCanvasElement.prototype,null,() => readings.allocations++);
   const idleUntil = performance.now() + 350;
@@ -86,6 +89,9 @@ async function run() {
   check(canvas.width === Math.round(482 * .35), '缩放结束后画布分辨率错误');
   check(readings.listening === !reduced, '缩放结束后的节拍订阅错误');
   check(!stage.hasAttribute('data-live-resize') && stage.querySelector('[aria-current="true"]'), '停稳后歌词没有恢复');
+  layout.removeAttribute('data-hl-layout');
+  await paint();
+  check(!readings.listening, '移除画布时未归还音频');
 }
 try {
   await run(); output.dataset.status='passed';

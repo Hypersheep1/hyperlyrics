@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供长音绘制。
- * [OUTPUT]: installLyricMotion 绘制逐词进度。点击即定位，停滚 1.5 秒后自动跟随当前行。
+ * [OUTPUT]: installLyricMotion 按原始时间片绘制填色、慢唱交接和长音收尾。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
  * [POS]: 播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -37,8 +37,9 @@ export function installLyricMotion(createWordEmphasis) {
     ${slider} .track {position:absolute;top:50%;left:0;width:100%!important;height:100%!important;
       transform:translateY(-50%);overflow:hidden;border-radius:999px;background:#ffffff3b!important;opacity:1!important;
       transition:height .32s cubic-bezier(.22,.72,.28,1),background-color .32s ease-out;}
-    ${slider} .track::before {content:"";display:block;height:100%;width:var(--hl-seek-progress,var(--track-precent,0%));
+    ${slider} .track::before {content:"";display:block;height:100%;width:100%;transform:translateX(calc(var(--hl-seek-progress,var(--track-precent,0%)) - 100%));
       background:#ffffffa8;transition:background-color .32s ease-out;}
+    ${slider}:is(:active,.dragging) .track::before {transform:translateX(calc(var(--track-precent,0%) - 100%))!important;}
     ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track {height:200%!important;background:#ffffff73!important;}
     ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track::before {background:white;}
     ${slider} :is(.cache,.dots,.thumb) {opacity:0;}
@@ -219,7 +220,7 @@ export function installLyricMotion(createWordEmphasis) {
       span.className='hl-word';
       span.textContent=chars.slice(start,pos).join('');
       layer.append(span);
-      entries.push({...part,span,emphasis:createWordEmphasis?.(span,part.duration)});
+      entries.push({...part,span,emphasis:createWordEmphasis?.(span,part.duration,parts,i)});
     }
     if(!entries.length) return;
     paragraph.classList.add('hl-singing');
@@ -744,6 +745,18 @@ export function installLyricMotion(createWordEmphasis) {
     }
     return position;
   }
+  // 背景复用同一份播放时钟。逐行歌词及播放列表也可从页脚取得 store 与 range。
+  window.__hlBeatClock = now => {
+    const snapshot = store?.getState(), playing = snapshot?.playing;
+    if (!playing) return;
+    const id = String(playing.resourceTrackId || '');
+    const fromRange = !subscription || !Number.isFinite(clock);
+    const step = Number(range?.step) || Number(range?.max) / 1000;
+    return { track:id, position:fromRange ? range?.valueAsNumber * 1000 : positionAt(now,playing),
+      rangeStep:fromRange && step > 0 ? step * 1000 : 0, speed:playing.playingSpeed || 1,
+      playing:playing.playingState === 2 && !playing.isLoadingFirst && !playing.restoreResource,
+      feature:snapshot.playingList?.resourcedownBeat?.[id] };
+  };
   function frame(now) {
     const browseExpired=lastCheck<manualUntil && now>=manualUntil;
     if (now-lastCheck>=32 || browseExpired) {
@@ -751,9 +764,10 @@ export function installLyricMotion(createWordEmphasis) {
       const layout=document.querySelector('[data-hl-layout]');
       const panel=layout?.querySelector('[class^="ScrollableLyricDisplayContainer_"]') ||
         layout?.querySelector('.area.lyric-mode ul.lyric');
-      if(panel!==clockNode || (panel && (!subscription || !store) && now-lastConnect>=1000)) {
+      const source = panel || layout?.closest('[class^="VinylPageContainer_"]')?.querySelector('.page-footer .middle');
+      if(source!==clockNode || (source && (!store || (panel && !subscription)) && now-lastConnect>=1000)) {
         lastConnect=now;
-        connect(panel);
+        connect(source);
       }
       const playing=store?.getState?.().playing;
       const id=String(playing?.resourceTrackId||'');
@@ -767,16 +781,17 @@ export function installLyricMotion(createWordEmphasis) {
     advanceReturn(now);
     const state=store?.getState?.().playing;
     const time=positionAt(now,state);
-    for(const word of words) {
-      const amount=Math.max(0,Math.min(1,(time-word.at)/Math.max(1,word.duration)));
-      const percent=(amount*100).toFixed(1)+'%';
-      if(word.percent!==percent) {
-        const fill=amount===0?'dim':amount===1?'lit':'partial';
-        if(word.span.dataset.fill!==fill) word.span.dataset.fill=fill;
-        if(!word.emphasis) word.span.style.setProperty('--lit',percent);
-        word.emphasis?.(amount);
-        word.percent=percent;
-      }
+    if(Number.isFinite(time)) for(const word of words) {
+      const elapsed=time-word.at;
+      const amount=Math.max(0,Math.min(1,elapsed/Math.max(1,word.duration)));
+      const release=word.emphasis ? Math.max(0,Math.min(1,(elapsed-word.duration)/320)) : 0;
+      if(word.amount===amount && word.release===release) continue;
+      const fill=amount===0?'dim':amount===1?'lit':'partial';
+      if(word.span.dataset.fill!==fill) word.span.dataset.fill=fill;
+      if(word.emphasis) word.emphasis(amount,release);
+      else word.span.style.setProperty('--lit',(amount*100).toFixed(1)+'%');
+      word.amount=amount;
+      word.release=release;
     }
     requestAnimationFrame(frame);
   }

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖网易云页面的 legacyNativeCmder：AudioData 回调登记表与 audioplayer.enableAudioData 命令。
- * [OUTPUT]: 导出 createBeatTap()，返回 { start(), stop(), read(now) }。read 给出鼓点脉冲 pulse 与低频能量 energy，均为 0–1。
- * [POS]: backdrop.mjs 的音频输入。经 toString 注入页面，常量写在函数体内。与网易云歌词特效共用 PCM，跨回调累计同一分析块。
+ * [INPUT]: Mac CEF 使用网易云逐曲节拍与歌词播放时钟。旧网页桥提供 AudioData。
+ * [OUTPUT]: 导出 createBeatTap()，返回 { start(), stop(), read(now) }。read 给出鼓点脉冲、低频能量与带方向的阻尼回弹。
+ * [POS]: backdrop.mjs 的音频输入。经 toString 注入页面，常量写在函数体内。Mac CEF 按官方节拍触发。有打击乐区间时限制范围。旧网页与歌词特效共用 PCM。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function createBeatTap() {
@@ -16,33 +16,136 @@ export function createBeatTap() {
   const ATTACK = 24, DECAY = 340; // 脉冲的起势与衰减时间常数，毫秒。
   const WATCHDOG = 2000;       // 播放中多久收不到数据就重新开启 PCM。
 
+  // 170 毫秒时穿过原位。之后反向回弹，600 毫秒时余量小于 0.4%。
+  const HALF_WAVE = 170, DAMPING = 105, TAIL = 600;
+  const scoreMode = !!(window.ncmChannelOSX && !window.webkit && !window.channel);
   const native = window.legacyNativeCmder, adapter = native?._envAdapter;
   const EVENT = 'audioplayer.onAudioData';
-  const empty = { pulse: 0, energy: 0 };
-  if (!adapter?.registerCallMap) return { start() {}, stop() {}, read: () => empty };
+  const empty = { pulse: 0, energy: 0, rebound: 0 };
 
   let active = false, format = '', low = 0, mean = 0, variance = 0, level = 0;
   let lastData = 0, lastEnable = 0, lastBeat = -1e9, beatAt = -1e9, strength = 0;
   let blockSum = 0, blockCount = 0, strideOffset = 0;
-  const pending = [];
+  const pending = [], impacts = [];
   const alpha = 1 - Math.exp(-2 * Math.PI * BASS_HZ * STRIDE / RATE);
   const blockMs = BLOCK * STRIDE / RATE * 1000;
   const statsKeep = Math.exp(-blockMs / 1000 / STATS_SECONDS);
 
+  // ============ 官方节拍时间表 ============
+  let track, marks = [], firstMark = 0, lastMark = Infinity, markStrength = 0, request;
+  let beatsPerBar = 0, firstBeat = 1, cachedScore, retryOnStart = false;
+  let lastRange = NaN, rangeAnchor = 0, rangeAt = 0, rangeSpeed = 1;
+  let nextMark = 0, previousPosition = NaN, previousRead = 0;
+  function clearMotion() {
+    pending.length = impacts.length = 0;
+    low = mean = variance = level = strength = 0;
+    lastBeat = beatAt = -1e9;
+    previousPosition = NaN;
+  }
+  function setScore(feature) {
+    const text = feature?.beat?.downbeatCompressed;
+    if (typeof text !== 'string' || !text) return;
+    const drum = feature.drumTime, sound = feature.silenceTime;
+    const hasDrums = Number.isFinite(drum?.s) && Number.isFinite(drum.e) && drum.e > drum.s;
+    const hasSound = Number.isFinite(sound?.s) && Number.isFinite(sound.e) && sound.e > sound.s;
+    firstMark = Math.max(hasDrums ? drum.s : 0, hasSound ? sound.s : 0);
+    lastMark = Math.min(hasDrums ? drum.e : Infinity, hasSound ? sound.e : Infinity);
+    markStrength = hasDrums ? .72 : .36;
+    const bar = feature.beat.beatsPerBar, first = feature.beat.beatFirst;
+    beatsPerBar = Number.isInteger(bar) && bar > 1 ? bar : 0;
+    firstBeat = Number.isInteger(first) && first >= 1 && first <= bar ? first : 1;
+    const times = text.split(',').map(Number);
+    if (times.some((t,i) => !Number.isFinite(t) || t < 0 || (i && t <= times[i-1]))) return;
+    marks = times;
+    previousPosition = NaN;
+  }
+  function loadScore(id, cached) {
+    request?.abort();
+    request = null;
+    track = id;
+    cachedScore = cached;
+    retryOnStart = false;
+    lastRange = NaN;
+    marks = [];
+    clearMotion();
+    if (cached) { setScore(cached); return; }
+    if (!/^\d+$/.test(id)) return;
+    const task = request = new AbortController();
+    const query = new URLSearchParams({c: JSON.stringify([{id:Number(id),v:0}])});
+    fetch('https://music.163.com/api/song/feature/detail?' + query, {credentials:'omit', signal:task.signal})
+      .then(r => { if (!r.ok) throw Error(); return r.json(); })
+      .then(body => { if (request === task && !marks.length) setScore(body?.data?.[0]); })
+      .catch(() => { if (request === task) retryOnStart = true; })
+      .finally(() => { if (request === task) request = null; });
+  }
+  function scorePosition(clock, now) {
+    const raw = clock.position, step = clock.rangeStep, speed = clock.speed;
+    if (!step) { lastRange = NaN; return raw; }
+    // 没有歌词时，页脚 range 是量化采样。两次采样之间按真实倍速前进。
+    const projected = rangeAnchor + Math.min(step * 2, (now - rangeAt) * rangeSpeed);
+    if (raw !== lastRange || speed !== rangeSpeed) {
+      const delta = raw - lastRange;
+      const normal = delta >= 0 && delta <= step * 2 && Math.abs(raw - projected) <= step;
+      rangeAnchor = normal ? Math.max(raw - step / 2, Math.min(raw + step / 2, projected)) : raw;
+      lastRange = raw;
+      rangeSpeed = speed;
+      rangeAt = now;
+      return rangeAnchor;
+    }
+    return projected;
+  }
+  function followScore(now) {
+    const clock = window.__hlBeatClock?.(now);
+    if (!clock?.playing || !Number.isFinite(clock.position)) { lastRange = NaN; clearMotion(); return false; }
+    if (clock.track !== track) loadScore(clock.track,clock.feature);
+    else if (!marks.length && clock.feature && clock.feature !== cachedScore) {
+      cachedScore = clock.feature;
+      setScore(cachedScore);
+    }
+    const pos = scorePosition(clock,now);
+    if (!marks.length || pos < firstMark || pos > lastMark) { clearMotion(); return false; }
+    const delta = pos - previousPosition;
+    const speed = clock.speed;
+    // 暂停、定位、切歌或长时间未绘制后，从当前位置之后第一拍接续。
+    if (!Number.isFinite(delta) || delta < 0 || now - previousRead > 250 ||
+        Math.abs(delta - (now - previousRead) * speed) > 200) {
+      clearMotion();
+      let lo = 0, hi = marks.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (marks[mid] <= pos) lo = mid + 1; else hi = mid;
+      }
+      nextMark = lo;
+    } else {
+      while (nextMark < marks.length && marks[nextMark] <= pos) {
+        const i = nextMark++;
+        const accent = beatsPerBar && (firstBeat - 1 + i) % beatsPerBar === 0;
+        pending.push({ at: now - (pos - marks[i]) / speed, strength: markStrength * (accent ? 1.14 : 1) });
+      }
+    }
+    previousPosition = pos;
+    previousRead = now;
+    return true;
+  }
+
   // ============ 与网易云共用登记表 ============
-  // 歌词特效用 REPAIR 模式登记，槽位非空时静默失败；取消时清空整个槽位。
-  // 本模块在槽位中时，把 REPAIR 改为 APPEND；被清空后补回自身。
-  if (!adapter.__hlBeatPatched) {
-    adapter.__hlBeatPatched = true;
+  let restoreRegistration;
+  function shareSlot() {
     const register = adapter.registerCall, remove = adapter.removeRegisterCall;
-    adapter.registerCall = function (cmd, ns, callback, mode) {
-      if (ns + '.on' + cmd === EVENT && mode === 0 && Array.isArray(this.registerCallMap[EVENT])) mode = 2;
+    const patchedRegister = adapter.registerCall = function (cmd, ns, callback, mode) {
+      if (ns + '.on' + cmd === EVENT && mode === 0 && attached()) mode = 2;
       return register.call(this, cmd, ns, callback, mode);
     };
-    adapter.removeRegisterCall = function (cmd, ns, callback) {
+    const patchedRemove = adapter.removeRegisterCall = function (cmd, ns, callback) {
       const result = remove.call(this, cmd, ns, callback);
-      if (ns + '.on' + cmd === EVENT) this.__hlBeatRemoved?.(callback);
+      if (active && ns + '.on' + cmd === EVENT && (!callback || callback === receive)) {
+        queueMicrotask(() => { if (active) attach(); });
+      }
       return result;
+    };
+    restoreRegistration = () => {
+      if (adapter.registerCall === patchedRegister) adapter.registerCall = register;
+      if (adapter.removeRegisterCall === patchedRemove) adapter.removeRegisterCall = remove;
     };
   }
   function attached() {
@@ -127,13 +230,14 @@ export function createBeatTap() {
   }
 
   function read(now) {
-    if (!active) return empty;
+    if (!active || (scoreMode && !followScore(now))) return empty;
     while (pending.length && pending[0].at <= now) {
       const beat = pending.shift();
+      impacts.push(beat);
       beatAt = beat.at;
       strength = beat.strength;
     }
-    if (now - lastData > WATCHDOG && now - lastEnable > WATCHDOG) {
+    if (!scoreMode && now - lastData > WATCHDOG && now - lastEnable > WATCHDOG) {
       // 歌词特效退出时会关闭 PCM 并清空槽位。
       attach();
       enable(true);
@@ -142,14 +246,22 @@ export function createBeatTap() {
     const pulse = strength * (1 - Math.exp(-age / ATTACK)) * Math.exp(-age / DECAY);
     // 能量本身缓慢衰减，静音段背景回到呼吸状态。
     level *= now - lastData > 300 ? .96 : 1;
-    return { pulse, energy: level };
+    while (impacts.length && now - impacts[0].at >= TAIL) impacts.shift();
+    let rebound = 0;
+    for (const impact of impacts) {
+      const age = now - impact.at;
+      rebound += impact.strength * Math.sin(Math.PI * age / HALF_WAVE) * Math.exp(-age / DAMPING);
+    }
+    return { pulse, energy: level, rebound };
   }
 
   return {
     start() {
       if (active) return;
+      if (scoreMode) { active = true; return; }
+      if (!adapter?.registerCallMap) return;
       active = true;
-      adapter.__hlBeatRemoved = callback => { if (active && (!callback || callback === receive)) queueMicrotask(attach); };
+      shareSlot();
       attach();
       enable(true);
     },
@@ -158,12 +270,18 @@ export function createBeatTap() {
       active = false;
       blockSum = blockCount = strideOffset = 0;
       format = '';
-      pending.length = 0;
-      adapter.__hlBeatRemoved = null;
+      clearMotion();
+      if (scoreMode) {
+        lastRange = NaN;
+        if (request || (retryOnStart && !marks.length)) { request?.abort(); request = null; track = undefined; }
+        return;
+      }
       native.removeRegisterCall('AudioData', 'audioplayer', receive);
+      restoreRegistration();
+      restoreRegistration = null;
       // 空数组仍占槽位，会使歌词特效的 REPAIR 登记失败。没有其他订阅者时关闭 PCM。
       const slot = adapter.registerCallMap[EVENT];
-      if (Array.isArray(slot) && !slot.length) {
+      if (!slot || (Array.isArray(slot) && !slot.length)) {
         adapter.registerCallMap[EVENT] = undefined;
         enable(false);
       }

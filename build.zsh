@@ -15,7 +15,7 @@ contents="$work/package/HyperLyrics.app/Contents"
 /bin/mkdir -p "$contents/MacOS" "$contents/Resources" "$work/unpacked"
 /usr/bin/install -m 644 src/Info.plist "$contents/Info.plist"
 /usr/bin/install -m 755 src/launch "$contents/MacOS/launch"
-/usr/bin/install -m 644 src/{apply-fonts,playback,playback-style,lyric-window,lyric-motion,word-emphasis,backdrop,beat-tap,glass-bridge,resize-guard}.mjs "$contents/Resources/"
+/usr/bin/install -m 644 src/{apply-fonts,playback,playback-style,lyric-motion,word-emphasis,backdrop,beat-tap,glass-bridge,resize-guard}.mjs "$contents/Resources/"
 /usr/bin/install -m 644 README.md playback-preview.png "$work/package/"
 /usr/bin/install -m 755 一键部署.command 一键卸载.command "$work/package/"
 

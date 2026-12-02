@@ -2,7 +2,7 @@
  * [INPUT]: playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
  * [OUTPUT]: 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
- *           左栏平移只由页面根节点的 --hl-shift 驱动。网易云卸下进度条期间原位保留静止副本。歌词布局在「更多」菜单中选择。
+ *           左栏平移只由页面根节点的 --hl-shift 驱动。进度条在原生采样间连续绘制，卸下时原位保留静止副本。歌词布局在「更多」菜单中选择。
  *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -213,13 +213,54 @@ export function installPlayback(css) {
       }
     };
   }
+  // 原生 range 按时长的 1/1000 取整。两次采样之间由合成动画平移已播放区域。
+  function followProgress(rail, range, fill, state) {
+    let animation, last;
+    function stop() { animation?.cancel(); animation=last=null; }
+    function refresh() {
+      const playing=state.store?.getState().playing;
+      const time=range.valueAsNumber, total=Number(range.max), speed=Number(playing?.playingSpeed)||1;
+      if(preferred==='original' || playing?.playingState!==2 || playing.isLoadingFirst || playing.restoreResource || !(total>0) ||
+        !Number.isFinite(time) || rail.classList.contains('dragging') || rail.style.getPropertyValue('--hl-seek-progress')) {
+        stop(); return;
+      }
+      const id=playing.resourceTrackId, step=Number(range.step)||total/1000;
+      if(last && last.id===id && last.total===total && last.time===time && last.speed===speed) return;
+      const horizon=Math.max(speed,step)*1.5, end=Math.min(total,time+horizon);
+      let start=time;
+      if(last && last.id===id && last.total===total && time>=last.time) {
+        const fraction=animation.effect.getComputedTiming().progress??0;
+        const shown=last.start+(last.end-last.start)*fraction;
+        // 正常采样沿用屏上位置；定位或换歌直接落在新的原生读数。
+        if(Math.abs(shown-time)<=step+speed*.25) start=shown;
+      }
+      stop();
+      if(end<=start) return;
+      const translate=t=>'translateX('+((t/total-1)*100)+'%)';
+      animation=fill.animate([{transform:translate(start)},{transform:translate(end)}],{
+        id:'hl-playback-progress',pseudoElement:'::before',duration:(end-time)*1000/speed,fill:'both'
+      });
+      last={id,total,time,speed,start,end};
+    }
+    const samples=new MutationObserver(refresh);
+    samples.observe(rail,{attributes:true,attributeFilter:['class','style']});
+    samples.observe(range,{attributes:true,attributeFilter:['value','max','step']});
+    range.addEventListener('input',stop);
+    refresh();
+    return {range,fill,refresh,dispose(){samples.disconnect();range.removeEventListener('input',stop);stop();}};
+  }
   // ============ 进度条留影 ============
   // 收起与展开播放页时，网易云卸下进度条，直到展开动画结束后约 0.3 秒才重建。
   // 卸下期间在原位放一份静止副本，真条回来后移除。副本不含 range 输入，歌词时钟读不到冻结的进度。
-  function keepRail(footer) {
-    let wrapper=null,copy=null;
+  function keepRail(footer,state) {
+    let wrapper=null,copy=null,progress;
     function check() {
       const rail=footer.querySelector('.slider-vinyl:not([data-hl-ghost])');
+      const range=rail?.querySelector('input[type="range"]'),fill=rail?.querySelector('.track');
+      if(progress?.range!==range || progress?.fill!==fill) {
+        progress?.dispose();
+        progress=range && fill ? followProgress(rail,range,fill,state) : null;
+      }
       if(rail) {
         wrapper=rail.parentElement;
         copy?.remove();copy=null;
@@ -236,7 +277,7 @@ export function installPlayback(css) {
     const observer=new MutationObserver(check);
     observer.observe(footer,{childList:true,subtree:true});
     check();
-    return {dispose(){observer.disconnect();copy?.remove();}};
+    return {refresh(){progress?.refresh();},dispose(){observer.disconnect();progress?.dispose();copy?.remove();}};
   }
   function syncFavorite(state) {
     const button=state.favorite,native=state.likeButton;
@@ -293,7 +334,7 @@ export function installPlayback(css) {
       state.pageMotion?.dispose();
       state.pageMotion=followSongPage(layout,footer);
       state.railKeeper?.dispose();
-      state.railKeeper=keepRail(footer);
+      state.railKeeper=keepRail(footer,state);
       state.footer=footer;
     }
     const native=footer.querySelector('[data-testid="tid_redstar_btn"]');
@@ -344,6 +385,7 @@ export function installPlayback(css) {
       state.pageMotion.refresh(scene);
       const view=scene?.classicModeTab==='comment' || scene?.wheeling ? 'comment' : 'song';
       if(scene && page.dataset.hlScene!==view) page.dataset.hlScene=view;
+      state.railKeeper.refresh();
       state.volume.refresh(playing.playingVolume);
       updateCoverPlayback(state,playing.playingState);
       const mode=playing.playingMode;
@@ -634,7 +676,7 @@ export function installPlayback(css) {
       select.onchange = () => {
         preferred = select.value;
         try { localStorage.setItem('hl-playback-layout',preferred); } catch {}
-        for (const [element, item] of mounts) sync(element,item.select);
+        for (const [element, item] of mounts) {sync(element,item.select);item.railKeeper?.refresh();}
       };
       state = {art,select,page:layout.closest('[class^="VinylPageContainer_"]')};
       mounts.set(layout,state);

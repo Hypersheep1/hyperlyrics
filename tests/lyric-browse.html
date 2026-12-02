@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 从 src/lyric-motion.mjs 加载播放页使用的歌词渲染器。
-  [OUTPUT]: 浏览器逐帧检查停滚时间、可见行连续性及最终播放位置。
+  [OUTPUT]: 浏览器逐帧检查停滚时间、可见行连续性及连续两帧的落位。
   [POS]: 在独立文档中冻结播放时钟，重放两个方向的滚轮手势与歌曲页的冒泡监听。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -90,7 +90,9 @@ async function browse(distance) {
     const held = sample();
     check(Math.abs(initial.shift - held.shift - distance) <= 2, '滚轮未到达预定位置');
     let previous = held, onset, visibleTravel = 0;
-    while (win.performance.now() - lastWheel < 2700) {
+    // 弹簧每帧最多推进 48 毫秒。低帧率会延后落位，但首动计时和每帧位移仍需准确。
+    let settledFrames = 0;
+    while (settledFrames < 2 && win.performance.now() - lastWheel < 5000) {
       await paint();
       const time = win.performance.now() - lastWheel, current = sample();
       if (Math.abs(current.shift - held.shift) > 2 || current.opacity < .98) onset ??= time;
@@ -99,12 +101,14 @@ async function browse(distance) {
         check(step >= -1 && step < stage.clientHeight / 2, '可见歌词反向移动或瞬移');
         visibleTravel += Math.max(0, step);
       }
+      const atAnchor = Math.abs(current.shift - initial.shift) < .25 && current.opacity === 1;
+      settledFrames = onset !== undefined && atAnchor ? settledFrames + 1 : 0;
       previous = current;
     }
     check(pageWheels === 0, '歌曲页收到已由歌词消费的滚轮手势');
     if (!reduced) check(visibleTravel >= 16, '回位没有向当前行滑动的可见动画');
     check(onset >= 1480 && onset < 1800, '未在最后一次滚动后 1.5 秒开始回位');
-    check(Math.abs(previous.shift - initial.shift) <= 2 && previous.opacity === 1, '未回到原播放位置');
+    check(settledFrames === 2, '5 秒内未稳定回到原播放位置');
     check(active() === '240' && doc.querySelector('input').value === '240', '浏览改变了播放行或进度');
     if (Math.abs(distance) < stage.clientHeight) {
       wheel(distance);

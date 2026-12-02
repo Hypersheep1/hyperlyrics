@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证顶部标签、译文、异步侧栏切换及选中圆位移。
+  [OUTPUT]: 验证播放进度、顶部标签、译文、侧栏切换及选中圆位移。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -9,16 +9,17 @@
 <meta charset="utf-8">
 <title>播放页控件回归</title>
 <style>body{margin:0}.page-header{position:absolute;z-index:1;inset:0 0 auto;height:72px;pointer-events:auto}#result{position:fixed;bottom:0;pointer-events:none;margin:0}</style>
-<pre id="result">正在验证翻译与视图切换…</pre>
+<pre id="result">正在验证播放控件…</pre>
 <main class="VinylPageContainer_test"><div class="page-header draggable"></div>
   <div><div class="VinylPageLayoutContainer_test"><div class="display">
     <div class="TrackDisplayContainer_test"><ul class="tab-group"><li class="tab active">歌词</li><li class="tab">百科</li><li class="tab">相似推荐</li></ul><div class="area"></div></div>
   </div></div></div>
-  <div class="page-footer"><div class="middle"><button data-testid="tid_playbar_playlist_btn">播放列表</button></div></div>
+  <div class="page-footer"><div><div class="slider-vinyl" style="position:relative;width:300px;--track-precent:20%"><div class="track"></div><input type="range" min="0" max="100" step="0.1" value="20"></div></div><div class="middle"><button data-testid="tid_playbar_playlist_btn">播放列表</button></div></div>
 </main>
 <script type="module">
 import { installPlayback } from '../src/playback.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
+import { installLyricMotion } from '../src/lyric-motion.mjs';
 
 const query = selector => document.querySelector(selector);
 const paint = () => new Promise(requestAnimationFrame);
@@ -66,6 +67,47 @@ function clickWithMouse(button) {
   button.dispatchEvent(new PointerEvent('pointerdown', {pointerType:'mouse', bubbles:true}));
   button.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, detail:1}));
   button.dispatchEvent(new MouseEvent('click', {bubbles:true, detail:1}));
+}
+
+async function verifyProgress() {
+  const rail = query('.slider-vinyl'), fill = rail.querySelector('.track'), range = rail.querySelector('input');
+  const shown = () => 100 + new DOMMatrix(getComputedStyle(fill, '::before').transform).m41 / fill.clientWidth * 100;
+  function sample(seconds) {
+    range.value = String(seconds);
+    rail.style.setProperty('--track-precent', seconds + '%');
+  }
+  snapshot.playing.resourceTrackId = 'A';
+  snapshot.playing.playingState = 2;
+  refresh();
+  await paint();
+  const initial = shown();
+  await wait(170);
+  const next = shown();
+  check(next > initial + .07 && range.valueAsNumber === 20, '原生采样之间进度没有前进');
+  sample(20.1);
+  await paint();
+  check(shown() >= next - .01, '原生取整样本让进度倒退');
+  rail.classList.add('dragging');
+  sample(71);
+  await paint();
+  check(Math.abs(shown() - 71) < .01, '拖动时进度没有直接跟随原生滑块');
+  rail.classList.remove('dragging');
+  snapshot.playing.playingState = 1;
+  refresh();
+  await wait(110);
+  check(Math.abs(shown() - 71) < .01, '暂停后进度仍在前进');
+  snapshot.playing.playingState = 2;
+  refresh();
+  sample(5);
+  await paint();
+  check(Math.abs(shown() - 5) < .2, '向后定位仍在追赶旧时间');
+  snapshot.playing.resourceTrackId = 'B';
+  sample(0);
+  refresh();
+  await paint();
+  check(shown() < .2, '切歌时沿用了上一首的进度');
+  snapshot.playing.playingState = 1;
+  refresh();
 }
 
 async function verify() {
@@ -124,16 +166,27 @@ async function verify() {
   check(nativeClicks === 4, '网易云标签点击次数错误');
   select.value = oldMode; select.onchange();
   await paint();
-  // 拖窗时只改 CSS 排版。等待已有的 150 毫秒缩放计时器校准标题栏与选中条。
+  // 在同一帧的 ResizeObserver 通知中检查拖动。两帧之间系统可能已经判定停稳。
   let measures=0;
   const box=group.getBoundingClientRect.bind(group);
+  const initialWidth=Math.ceil(box().width);
   group.getBoundingClientRect=()=>{measures++;return box();};
-  window.dispatchEvent(new Event('resize'));
-  group.style.minWidth=(Math.ceil(box().width)+8)+'px';
-  await paint(); await paint();
-  check(measures===0,'连续缩放期间同步读取了标签几何');
+  for(const extra of [8,16]) {
+    const duringResize=await new Promise(resolve=>requestAnimationFrame(()=>{
+      const before=measures;
+      const delivered=new ResizeObserver(()=>{
+        delivered.disconnect();
+        resolve(measures-before);
+      });
+      delivered.observe(group);
+      window.dispatchEvent(new Event('resize'));
+      group.style.minWidth=(initialWidth+extra)+'px';
+    }));
+    check(duringResize===0,'连续缩放期间同步读取了标签几何');
+  }
+  const beforeSettle=measures;
   await wait(210);
-  check(measures>0,'缩放停稳后未校准标签');
+  check(measures>beforeSettle,'缩放停稳后未校准标签');
   delete group.getBoundingClientRect;
   group.style.removeProperty('min-width');
   const single = translation.getBoundingClientRect(), double = pair.getBoundingClientRect();
@@ -166,7 +219,8 @@ async function verify() {
   check(page.dataset.hlView === 'queue', '收起歌词后未能打开队列');
   queue.click();
   check(page.dataset.hlView === 'none', '关闭队列未恢复之前的视图');
-  await wait(mountDelay + unmountDelay + 100);
+  const closeDeadline=performance.now()+1500;
+  while((closes<2 || query('#page_pc_playlist')) && performance.now()<closeDeadline) await paint();
   check(!query('#page_pc_playlist') && page.dataset.hlView === 'none', '快速关队列后迟到的侧栏重新出现');
   check(opens === 2 && closes === 2, '原生侧栏重复开关');
 
@@ -183,9 +237,11 @@ async function verify() {
 
 const result = query('#result');
 try {
+  Function('location', '(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
   await verify();
+  await verifyProgress();
   result.dataset.status = 'passed';
-  result.textContent = '通过：翻译开关、歌曲无译文、双向滑动和视图恢复';
+  result.textContent = '播放进度、翻译开关、双向滑动与视图恢复均通过';
 } catch (error) {
   result.dataset.status = 'failed';
   result.textContent = error.message;

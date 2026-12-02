@@ -1,6 +1,6 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供网易云 PID 和已注入的页面连接。
- * [OUTPUT]: startGlass(pid) 返回 connect 和 stop。向各页面同步主屏顶部坐标。打开系统菜单时交换请求和选择。
+ * [OUTPUT]: startGlass(pid) 返回 connect 和 stop。打开系统菜单时交换请求和选择。
  * [POS]: 按请求序号将结果返回发起页面。助手不可用时使用网页菜单。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,11 +21,9 @@ export function startGlass(pid) {
   if (!existsSync(binary)) return { connect() {}, stop() {} };
   const helper = spawn(binary, [String(pid)], { stdio: ['pipe', 'pipe', 'ignore'] });
   const sockets = new Set(), requests = new Map();
-  let ready = false, primaryScreenTop, pending = '';
+  let ready = false, pending = '';
   // 正播放的旧页面退回内置网页标签，等下次打开再载入新版组件。
-  const toggle = (socket,on) => call(socket, `
-    window.__hlPrimaryScreenTop = ${primaryScreenTop};
-    window.__hlMenuReady ? window.__hlMenuReady(${on}) : window.__hlGlass?.(false)`);
+  const toggle = (socket,on) => call(socket, `window.__hlMenuReady ? window.__hlMenuReady(${on}) : window.__hlGlass?.(false)`);
   const reply = (socket,result) => call(socket, `window.__hlMenuReply?.(${JSON.stringify(result)})`);
   helper.stdout.setEncoding('utf8');
   helper.stdout.on('data',chunk=>{
@@ -37,7 +35,6 @@ export function startGlass(pid) {
       try { message=JSON.parse(line); } catch { continue; }
       if(message.ready) {
         ready=true;
-        primaryScreenTop=Number.isFinite(message.primaryScreenTop) ? message.primaryScreenTop : undefined;
         for(const socket of sockets) toggle(socket,true);
       } else if(requests.has(message.id)) {
         reply(requests.get(message.id),message);
@@ -47,7 +44,6 @@ export function startGlass(pid) {
   });
   function unavailable() {
     ready=false;
-    primaryScreenTop=undefined;
     for(const socket of requests.values()) reply(socket,{fallback:true});
     requests.clear();
     for(const socket of sockets) toggle(socket,false);

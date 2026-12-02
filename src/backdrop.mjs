@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。鼓点驱动扭曲幅度、流速与亮度。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
- * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放 PCM 订阅。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。鼓点驱动扭曲、流速、亮度与垂直回弹。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
+ * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放节拍订阅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function installBackdrop(createBeatTap) {
@@ -30,6 +30,7 @@ export function installBackdrop(createBeatTap) {
   const reduced = matchMedia('(prefers-reduced-motion:reduce)');
   const beats = createBeatTap();
   const views = new Map();
+  let listeners = 0;
 
   // ============ 着色器 ============
   // 两层值噪声做不规则域扭曲，再按平滑插值读取 4×4 色网格。鼓点加大扭曲并自封面向外推开一圈。
@@ -37,7 +38,7 @@ export function installBackdrop(createBeatTap) {
   const fragment = `precision mediump float;
     varying vec2 v;
     uniform sampler2D prev,next;
-    uniform float mixing,time,pulse,energy,aspect;
+    uniform float mixing,time,pulse,energy,rebound,aspect;
     uniform vec2 focus;
     float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
     float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
@@ -52,7 +53,9 @@ export function installBackdrop(createBeatTap) {
       vec2 r=vec2(noise(p*2.2+q*1.7+vec2(time*.17,1.7)),noise(p*2.2+q*1.7+vec2(8.3,-time*.19)));
       vec2 w=uv+(.2+.1*energy+.14*pulse)*r;
       vec2 d=(uv-focus)*vec2(aspect,1.);
-      w-=normalize(d+1e-4)/vec2(aspect,1.)*pulse*.06*exp(-length(d)*2.2);
+      float nearCover=exp(-length(d)*2.2);
+      w-=normalize(d+1e-4)/vec2(aspect,1.)*pulse*.06*nearCover;
+      w.y-=rebound*.026*(.35+.65*nearCover);
       vec3 col=mix(mesh(prev,w),mesh(next,w),mixing);
       col=mix(vec3(dot(col,vec3(.299,.587,.114))),col,1.18)*(1.+.16*pulse+.06*energy);
       float y=uv.y;
@@ -97,7 +100,7 @@ export function installBackdrop(createBeatTap) {
     const position = gl.getAttribLocation(program,'p');
     gl.enableVertexAttribArray(position);
     gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
-    const uniform = Object.fromEntries(['prev','next','mixing','time','pulse','energy','aspect','focus']
+    const uniform = Object.fromEntries(['prev','next','mixing','time','pulse','energy','rebound','aspect','focus']
       .map(name => [name,gl.getUniformLocation(program,name)]));
     for (let unit = 0; unit < 2; unit++) {
       const texture = gl.createTexture();
@@ -120,12 +123,13 @@ export function installBackdrop(createBeatTap) {
         gl.uniform1i(uniform.prev,1-front);
         gl.uniform1i(uniform.next,front);
       },
-      draw({mixing,time,pulse,energy,focus}) {
+      draw({mixing,time,pulse,energy,rebound,focus}) {
         gl.viewport(0,0,canvas.width,canvas.height);
         gl.uniform1f(uniform.mixing,mixing);
         gl.uniform1f(uniform.time,time);
         gl.uniform1f(uniform.pulse,pulse);
         gl.uniform1f(uniform.energy,energy);
+        gl.uniform1f(uniform.rebound,rebound);
         gl.uniform1f(uniform.aspect,canvas.width/canvas.height);
         gl.uniform2f(uniform.focus,focus[0],focus[1]);
         gl.drawArrays(gl.TRIANGLES,0,3);
@@ -145,11 +149,12 @@ export function installBackdrop(createBeatTap) {
     function canDraw() {
       return visible && !document.hidden && page?.dataset.hlScene!=='comment';
     }
-    // PCM 只在背景实际绘制时订阅。
+    // 背景实际绘制时才请求节拍。
     function listen(on) {
       if (listening === on) return;
       listening = on;
-      if (on) beats.start(); else beats.stop();
+      if (on) { if (++listeners === 1) beats.start(); }
+      else if (--listeners === 0) beats.stop();
     }
     function schedule() {
       const drawing = painted && !resizeTimer && canDraw();
@@ -171,11 +176,11 @@ export function installBackdrop(createBeatTap) {
       lastDraw = now;
       // 隐藏歌词时封面平移到中央。圆心每半秒校准一次，避免逐帧强制排版。
       if (++tick % 30 === 0) center = focus();
-      const {pulse,energy} = reduced.matches ? {pulse:0,energy:0} : beats.read(now);
+      const {pulse,energy,rebound = 0} = reduced.matches ? {pulse:0,energy:0} : beats.read(now);
       // 流速随低频能量与鼓点非线性加快，鼓点过后回落到呼吸速度。
       if (!reduced.matches) clock += elapsed*(.5+.9*energy+3.2*pulse*pulse);
       const t = Math.min(1,(now-changedAt)/FADE);
-      renderer.draw({mixing:t*t*(3-2*t),time:clock,pulse,energy,focus:center});
+      renderer.draw({mixing:t*t*(3-2*t),time:clock,pulse,energy,rebound,focus:center});
       if (page && !page.hasAttribute('data-hl-painted')) page.setAttribute('data-hl-painted','');
       if (!reduced.matches || t < 1) schedule();
     }
