@@ -1,7 +1,7 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
  * [OUTPUT]: 导出 playbackStyle，生成播放页的 CSS。
- * [POS]: playback.mjs 写入视图状态。翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。
+ * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function playbackStyle({ miniIcon, transport, speakers }) {
@@ -194,7 +194,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     .hl-view-controls {display:none;}
     [data-hl-layout] > .hl-view-controls {
       display:flex;gap:var(--hl-view-gap);position:absolute;right:var(--hl-view-right);bottom:var(--hl-view-bottom);z-index:6;}
-    .hl-view-glass {position:relative;display:flex;
+    .hl-view-glass,[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group {position:relative;display:flex;
       border-radius:var(--hl-view-size);contain:layout paint;-webkit-app-region:no-drag;
       background:radial-gradient(ellipse 44% 3px at 60% 100%,#ffffff46,transparent),
         radial-gradient(ellipse 43% 3px at 40% 0%,#ffffff32,transparent),
@@ -203,7 +203,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       box-shadow:0 0 0 .5px #0004,0 .5px 1px #0002;
     }
     /* 上缘偏左、下缘偏右的反光只占玻璃轮廓。 */
-    .hl-view-glass::before {
+    .hl-view-glass::before,[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::before {
       content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:.75px;
       background:conic-gradient(from -30deg,#fffa,#fff8 35deg,#ffffff28 78deg,#0005 118deg,
         #fff6 167deg,#fffd 202deg,#fff9 233deg,#ffffff38 272deg,#fff5 310deg,#fffa);
@@ -246,11 +246,34 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
         var(--hl-hole-right) var(--hl-hole-bottom),var(--hl-hole-right) var(--hl-hole-top),
         100% var(--hl-hole-top),100% 100%,0 100%);
     }
-    /* 原生悬浮窗就绪后接管标签。网页版标签保留布局作为锚点。 */
-    /* 标签平时隐藏，指针移到标签上时显示。原生悬浮窗按同一规则显示。 */
-    :root:not([data-hl-glass]) [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group {opacity:0;transition:opacity .25s;}
-    :root:not([data-hl-glass]) [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group:hover {opacity:1;}
-    [data-hl-glass] [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group {visibility:hidden;}
+    /* 只在标签矩形处让标题栏放行，保留其余区域的拖动与双击。 */
+    [data-hl-player][data-hl-view="lyrics"]:not([data-hl-scene="comment"]) .page-header.draggable {
+      --hl-gap-top:clamp(0px,var(--hl-tabs-top,0px),100%);
+      --hl-gap-bottom:clamp(0px,var(--hl-tabs-bottom,0px),100%);
+      clip-path:polygon(0 0,100% 0,100% var(--hl-gap-top),var(--hl-tabs-left,0px) var(--hl-gap-top),
+        var(--hl-tabs-left,0px) var(--hl-gap-bottom),var(--hl-tabs-right,0px) var(--hl-gap-bottom),
+        var(--hl-tabs-right,0px) var(--hl-gap-top),100% var(--hl-gap-top),100% 100%,0 100%);}
+    /* 标签直接占用网易云的顶行，指针离开 0.7 秒后淡出。 */
+    [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group {
+      grid-column:1;grid-row:1;justify-self:start;max-width:100%;box-sizing:border-box;align-items:center;
+      z-index:2;top:-38px;gap:0;margin:0;padding:3px;list-style:none;opacity:0;
+      transition:opacity .16s ease .7s;}
+    [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group:is([data-hl-near],:hover,:has(:focus-visible)) {
+      opacity:1;transition:opacity .22s ease;}
+    [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::after {
+      content:"";pointer-events:none;position:absolute;top:3px;bottom:3px;left:0;width:var(--hl-tab-width,0);
+      transform:translateX(var(--hl-tab-x,0));transition:width .3s ease,transform .32s cubic-bezier(.22,.78,.2,1);
+      background:#dbdbdb;border-radius:999px;}
+    [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab {
+      position:relative;z-index:1;box-sizing:border-box;display:grid;place-items:center;min-width:0;
+      height:28px;margin:0;padding:0 15px;border:0;border-radius:999px;background:transparent;
+      color:#fff;font:600 13px/1 system-ui;white-space:nowrap;cursor:pointer;}
+    [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab.active {background:transparent;color:#494949;}
+    [data-hl-layout] .tab-group > .tab:focus-visible {outline:2px solid white;outline-offset:-2px;}
+    @media(max-width:680px) {[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab {padding:0 8px;}}
+    @media(prefers-reduced-motion:reduce) {
+      [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group,
+      [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::after {transition:none;}}
 
     /* ============ 右栏视图 ============ */
     /* data-hl-view：lyrics 显示歌词，queue 在右栏显示播放列表，none 时左栏整体滑到中央。 */

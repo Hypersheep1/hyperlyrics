@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、可用的 Node 与本包签名资源。
- * [OUTPUT]: install、verify、uninstall 切换或检查单图标模式。
+ * [OUTPUT]: install、verify、uninstall 切换或检查单图标模式。remove 清除当前和 1.0.0 发布版部署并恢复官方 Dock 入口。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,6 +13,8 @@ struct Failure: Error, CustomStringConvertible { let description: String; init(_
 let fm = FileManager.default
 let label = "io.github.hypersheep1.hyperlyrics.watch"
 let launcherID = "io.github.hypersheep1.hyperlyrics"
+let legacyID = "local.netease.sf-pro-launcher"
+let legacyLabel = "local.netease.sf-pro-watch"
 let officialID = "com.netease.163music"
 let official = URL(fileURLWithPath: "/Applications/NetEaseMusic.app", isDirectory: true)
 let source = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.resolvingSymlinksInPath()
@@ -52,14 +54,24 @@ func parse(_ data: Data) throws -> Plist {
     }
     return value
 }
-func existingAgent() throws -> Data? {
-    guard fm.fileExists(atPath: agent.path) else { return nil }
-    let data = try Data(contentsOf: agent), record = try parse(data)
-    guard record["Label"] as? String == label,
-          (record["ProgramArguments"] as? [String])?.first == watcher.path else {
-        throw Failure("同名登录项由其他程序创建，无法替换。")
+func fileType(_ url: URL) throws -> FileAttributeType? {
+    do { return try fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType }
+    catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { return nil }
+}
+func existingAgent(at url: URL = agent, expectedLabel: String = label, expectedWatcher: URL = watcher, expectedClient: URL? = nil) throws -> Data? {
+    guard let type = try fileType(url) else { return nil }
+    guard type == .typeRegular else { throw Failure("登录项不是普通文件，已保留：" + url.path) }
+    let data = try Data(contentsOf: url), record = try parse(data)
+    guard record["Label"] as? String == expectedLabel, let args = record["ProgramArguments"] as? [String],
+          args.first == expectedWatcher.path, expectedClient == nil || (args.count == 3 && args.last == expectedClient?.path) else {
+        throw Failure("同名登录项由其他程序创建，已保留：" + url.path)
     }
     return data
+}
+func legacyRelease(_ url: URL) -> Bool {
+    guard let info = Bundle(url: url)?.infoDictionary else { return false }
+    return info["CFBundleIdentifier"] as? String == legacyID && info["CFBundleName"] as? String == "HyperLyrics" &&
+           info["CFBundleDisplayName"] as? String == "HyperLyrics" && info["CFBundleShortVersionString"] as? String == "1.0.0"
 }
 func makeAgent() throws -> Data {
     let env = ProcessInfo.processInfo.environment
@@ -110,23 +122,30 @@ func cleanRecentTiles() throws -> Bool {
     return true
 }
 func refreshDock() throws { try run("/usr/bin/killall", ["-TERM", "-u", NSUserName(), "Dock"]) }
-func slot(in tiles: [Plist]) throws -> Int? {
+func slot(in tiles: [Plist], includingLegacy: Bool = false) throws -> Int? {
     let indices = tiles.indices.filter { index in
         let id = dataOf(tiles[index])["bundle-identifier"] as? String
-        return id == launcherID || id == officialID
+        if id == launcherID || id == officialID { return true }
+        guard let url = tileURL(tiles[index]) else { return false }
+        if id == nil && (url.path == official.path || url.path == installed.path) { return true }
+        guard includingLegacy && (id == nil || id == legacyID) else { return false }
+        if id == legacyID && dataOf(tiles[index])["file-label"] as? String == "HyperLyrics" && !fm.fileExists(atPath: url.path) {
+            return true // 无法核对的失效入口交给下面的完整路径校验。
+        }
+        return legacyRelease(url)
     }
     if indices.isEmpty { return nil }
     guard indices.count == 1, let i = indices.first, tiles[i]["tile-type"] as? String == "file-tile",
-          let url = tileURL(tiles[i]), url.path == official.path || Bundle(url: url)?.bundleIdentifier == launcherID else {
+          let url = tileURL(tiles[i]), url.path == official.path || Bundle(url: url)?.bundleIdentifier == launcherID || (includingLegacy && legacyRelease(url)) else {
         throw Failure("请检查 Dock 中重复的网易云入口或失效的固定路径。")
     }
     return i
 }
-func checkPin(_ target: URL) throws -> Int? {
+func checkPin(_ target: URL, includingLegacy: Bool = false) throws -> Int? {
     let list = try pins()
-    guard let index = try slot(in: list) else { return nil }
+    guard let index = try slot(in: list, includingLegacy: includingLegacy) else { return nil }
     guard tileURL(list[index])?.path == target.path,
-          dataOf(list[index])["bundle-identifier"] as? String == (target.path == official.path ? officialID : launcherID),
+          dataOf(list[index])["bundle-identifier"] as? String == (target.path == official.path ? officialID : Bundle(url: target)?.bundleIdentifier),
           let bookmark = dataOf(list[index])["book"] as? Data else { throw Failure("Dock 的路径或书签不正确。") }
     var stale = false
     let resolved = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
@@ -134,17 +153,17 @@ func checkPin(_ target: URL) throws -> Int? {
     guard resolved.standardizedFileURL.path == target.path else { throw Failure("Dock 书签指向了其他应用。") }
     return index
 }
-func setPin(_ target: URL, removeRecentDuplicates: Bool = false) throws {
+func setPin(_ target: URL, removeRecentDuplicates: Bool = false, includingLegacy: Bool = false) throws {
     var list = try pins()
     let before = list
-    guard let index = try slot(in: list) else { return }
-    if (try? checkPin(target)) == index {
+    guard let index = try slot(in: list, includingLegacy: includingLegacy) else { return }
+    if (try? checkPin(target, includingLegacy: includingLegacy)) == index {
         if removeRecentDuplicates, try cleanRecentTiles() { try refreshDock() }
         return
     }
     var data = dataOf(list[index])
     data["file-data"] = ["_CFURLString":target.absoluteString, "_CFURLStringType":15] as Plist
-    data["bundle-identifier"] = target.path == official.path ? officialID : launcherID
+    data["bundle-identifier"] = target.path == official.path ? officialID : Bundle(url: target)?.bundleIdentifier
     data["file-label"] = target.deletingPathExtension().lastPathComponent
     data["book"] = try target.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
     data.removeValue(forKey: "file-mod-date")
@@ -152,7 +171,7 @@ func setPin(_ target: URL, removeRecentDuplicates: Bool = false) throws {
     list[index]["tile-data"] = data
     guard (try pins() as NSArray).isEqual(before as NSArray) else { throw Failure("Dock 已变更，请重试。") }
     CFPreferencesSetAppValue(dockKey, list as CFPropertyList, dockDomain)
-    guard CFPreferencesAppSynchronize(dockDomain), try checkPin(target) == index else { throw Failure("写入 Dock 失败。") }
+    guard CFPreferencesAppSynchronize(dockDomain), try checkPin(target, includingLegacy: includingLegacy) == index else { throw Failure("写入 Dock 失败。") }
     let now = try pins()
     guard now.count == before.count, before.indices.allSatisfy({ $0 == index || (now[$0] as NSDictionary).isEqual(before[$0] as NSDictionary) })
     else { throw Failure("Dock 的其他固定项目已变更。") }
@@ -220,27 +239,81 @@ func install() throws {
         throw error
     }
 }
-func uninstall() throws {
-    let list = try pins(), index = try slot(in: list)
+func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
+    let list = try pins(), index = try slot(in: list, includingLegacy: includingLegacy)
     let originalPin = index.flatMap { tileURL(list[$0]) }
     let config = try existingAgent(), active = try loaded()
     guard !active || config != nil else { throw Failure("同名后台任务由其他配置注册。") }
-    try setPin(source)
+    try setPin(target, includingLegacy: includingLegacy)
     do {
         if active { try unload() }
         if config != nil { try fm.removeItem(at: agent) }
     } catch {
         if active, try !loaded() { try load() }
-        if let originalPin { try setPin(originalPin) }
+        if let originalPin { try setPin(originalPin, includingLegacy: includingLegacy) }
         throw error
     }
 }
+func deployedFiles() throws -> [URL] {
+    let runtime = support.appendingPathComponent("runtime")
+    let bin = runtime.appendingPathComponent("bin")
+    var files: [URL] = []
+    for (url, type) in [(installed, FileAttributeType.typeDirectory), (runtime, .typeDirectory),
+                        (bin, .typeDirectory), (bin.appendingPathComponent("node"), .typeRegular),
+                        (runtime.appendingPathComponent("LICENSE"), .typeRegular)] {
+        guard let actual = try fileType(url) else { continue }
+        guard actual == type else {
+            throw Failure("部署路径的文件类型已改变，已保留：" + url.path)
+        }
+        if url == installed, Bundle(url: url)?.bundleIdentifier != launcherID {
+            throw Failure("后台路径已由其他应用占用。")
+        }
+        if url == installed || type == .typeRegular { files.append(url) }
+    }
+    return files
+}
+func removeLegacyRelease() throws {
+    let directory = home.appendingPathComponent("Library/Application Support/" + legacyID)
+    let app = directory.appendingPathComponent("网易云音乐（SF Pro）.app")
+    let plist = home.appendingPathComponent("Library/LaunchAgents/" + legacyLabel + ".plist")
+    let oldJob = gui + "/" + legacyLabel
+    let ambiguous = Failure("无法确认旧后台项是否来自 HyperLyrics 1.0.0，已保留。请核对 " + plist.path)
+    let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    if descriptor < 0 {
+        guard errno == ENOENT, try fileType(plist) == nil,
+              try run("/bin/launchctl", ["print", oldJob], check: false).0 != 0 else { throw ambiguous }
+        return
+    }
+    defer { close(descriptor) }
+    guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { throw Failure("旧版安装或卸载正在运行。") }
+    let type = try fileType(app)
+    guard type == nil || type == .typeDirectory else { throw ambiguous }
+    // 同标识的独立启动器使用中文包名。只有签名的 HyperLyrics 1.0.0 属于旧发布版。
+    if let info = Bundle(url: app)?.infoDictionary,
+       info["CFBundleIdentifier"] as? String == legacyID,
+       info["CFBundleName"] as? String == "网易云音乐（SF Pro）" {
+        print("已保留独立的「网易云音乐（SF Pro）」启动器。")
+        return
+    }
+    let active = try run("/bin/launchctl", ["print", oldJob], check: false).0 == 0
+    let agentType = try fileType(plist)
+    guard type != nil || active || agentType != nil else { return }
+    guard legacyRelease(app) else { throw ambiguous }
+    _ = try signature(app)
+    let config = try existingAgent(at: plist, expectedLabel: legacyLabel, expectedWatcher: app.appendingPathComponent("Contents/MacOS/watch-player"),
+                                   expectedClient: app.appendingPathComponent("Contents/Resources/apply-fonts.mjs"))
+    guard !active || config != nil else { throw ambiguous }
+    try setPin(official, includingLegacy: true)
+    if active { try run("/bin/launchctl", ["bootout", oldJob]) }
+    if config != nil { try fm.removeItem(at: plist) }
+    try fm.removeItem(at: app)
+}
 func main() throws {
     let mode = CommandLine.arguments.dropFirst()
-    guard mode.count == 1, let verb = mode.first, ["install","verify","uninstall"].contains(verb) else {
-        throw Failure("用法：single-dock install | verify | uninstall")
+    guard mode.count == 1, let verb = mode.first, ["install","verify","uninstall","remove"].contains(verb) else {
+        throw Failure("用法：single-dock install | verify | uninstall | remove")
     }
-    guard source.path != installed.path else { throw Failure("请从解压后的 HyperLyrics.app 运行此命令。") }
+    guard verb == "remove" || source.path != installed.path else { throw Failure("请从解压后的 HyperLyrics.app 运行此命令。") }
     if verb == "verify" {
         guard try existingAgent() != nil, try loaded(), try signature(installed) == signature(source) else {
             throw Failure("登录项或后台副本未通过校验。")
@@ -251,12 +324,28 @@ func main() throws {
         return
     }
     try fm.createDirectory(at: support, withIntermediateDirectories: true)
-    let fd = open(support.path, O_RDONLY)
+    let fd = open(support.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
     guard fd >= 0 else { throw Failure("无法打开后台副本目录。") }
     defer { close(fd) }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Failure("已有安装或卸载正在运行。") }
-    if verb == "install" { try install() } else { try uninstall() }
-    _ = try checkPin(verb == "install" ? official : source)
+    let target = verb == "uninstall" ? source : official
+    if verb == "install" {
+        try install()
+    } else {
+        let files = verb == "remove" ? try deployedFiles() : []
+        try uninstall(pin: target, includingLegacy: verb == "remove")
+        for file in files { try fm.removeItem(at: file) }
+        if verb == "remove" {
+            try removeLegacyRelease()
+            // rmdir 只清理空目录。保留作为安装锁的顶层目录。
+            for path in ["runtime/bin", "runtime"] {
+                if rmdir(support.appendingPathComponent(path).path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+                    throw Failure("清理运行环境目录失败：" + String(cString: strerror(errno)))
+                }
+            }
+        }
+    }
+    _ = try checkPin(target)
     print("已完成 \(verb)。")
 }
 do { try main() }

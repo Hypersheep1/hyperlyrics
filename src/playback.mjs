@@ -1,9 +1,9 @@
 /**
  * [INPUT]: playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
  * [OUTPUT]: 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
- *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键切换歌词栏与播放列表，队列气泡指向队列键。
+ *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
  *           左栏平移只由页面根节点的 --hl-shift 驱动。网易云卸下进度条期间原位保留静止副本。歌词布局在「更多」菜单中选择。
- *           原生悬浮窗就绪时经绑定 hlGlassState 上报标签锚点，经 __hlGlassTap 执行回传点击。视图键始终由网页绘制。
+ *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,7 +13,7 @@ export function installPlayback(css) {
     document.addEventListener('DOMContentLoaded', () => installPlayback(css), { once: true });
     return;
   }
-  const controlsVersion = '2';
+  const controlsVersion = '3';
   const existingStyle = document.getElementById('hl-playback-style');
   if (existingStyle) {
     if (existingStyle.dataset.controlsVersion === controlsVersion && existingStyle.textContent !== css) existingStyle.textContent = css;
@@ -281,7 +281,7 @@ export function installPlayback(css) {
       details.ontoggle=()=>{for(const [option,value] of layouts) option.setAttribute('aria-checked',String(preferred===value));};
       details.onkeydown=e=>{if(e.key==='Escape'){details.open=false;summary.focus();}};
       details.onfocusout=e=>{if(!details.contains(e.relatedTarget)) details.open=false;};
-      // 原生悬浮窗在时，「更多」弹出系统菜单；网页菜单只作后备。
+      // 菜单助手就绪时使用系统菜单。
       summary.addEventListener('click',e=>{ if(openNativeMenu(details,summary,list)) e.preventDefault(); });
       details.append(summary,list);actions.append(favorite,details);title.append(actions);
       state.actions=actions;state.favorite=favorite;
@@ -342,7 +342,6 @@ export function installPlayback(css) {
       lastTips=tips;
       const scene=snapshot['page:vinylPage'];
       state.pageMotion.refresh(scene);
-      scheduleGlass();
       const view=scene?.classicModeTab==='comment' || scene?.wheeling ? 'comment' : 'song';
       if(scene && page.dataset.hlScene!==view) page.dataset.hlScene=view;
       state.volume.refresh(playing.playingVolume);
@@ -363,15 +362,46 @@ export function installPlayback(css) {
   }
   // ============ 玻璃视图键 ============
   // 队列键开关网易云播放列表侧栏，歌词键开关歌词栏。侧栏打开时队列键高亮。
-  const queueOpen = () => Boolean(document.querySelector('#page_pc_playlist'));
-  function closeQueue() {
-    // 侧栏组件的 onCancel 走网易云自己的关闭流程，保留动画与状态同步。
-    const sheet=document.querySelector('#page_pc_playlist');
-    const key=sheet && Object.keys(sheet).find(k=>k.startsWith('__reactFiber')||k.startsWith('__reactInternal'));
-    for(let f=key && sheet[key];f;f=f.return) {
+  let queueRequest,openingQueue=false,closingSheet,queueTimeout;
+  const queueSheet=()=>document.getElementById('page_pc_playlist');
+  const shownQueue=sheet=>Boolean(sheet && sheet!==closingSheet && !sheet.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
+  const queueOpen=()=>queueRequest?.open ?? shownQueue(queueSheet());
+  function closeQueue(sheet) {
+    const key=Object.keys(sheet).find(k=>k.startsWith('__reactFiber')||k.startsWith('__reactInternal'));
+    for(let f=sheet[key];f;f=f.return) {
       const props=f.memoizedProps;
-      if(typeof props?.onCancel==='function' && typeof props.onClose==='function') { props.onCancel(); return; }
+      if(typeof props?.onCancel==='function' && typeof props.onClose==='function') {props.onCancel();return true;}
     }
+    return false;
+  }
+  function finishQueueRequest() {
+    clearTimeout(queueTimeout);
+    queueRequest=null;openingQueue=false;closingSheet=null;
+    document.body.removeAttribute('data-hl-queue-pending');
+  }
+  function syncQueueRequest() {
+    if(!queueRequest) return;
+    const sheet=queueSheet(),shown=shownQueue(sheet);
+    if(sheet) openingQueue=false;
+    else closingSheet=null;
+    // 侧栏挂载和退场均晚于点击。旧节点不能改写选中圆的目标。
+    if(queueRequest.open) {
+      if(shown) finishQueueRequest();
+      else if(!sheet && !openingQueue) {
+        openingQueue=true;
+        queueRequest.button?.click();
+      }
+    } else if(!sheet && !openingQueue) finishQueueRequest();
+    else if(shown && closeQueue(sheet)) closingSheet=sheet;
+  }
+  function requestQueue(state,open) {
+    const button=state.page?.querySelector('.page-footer [data-testid="tid_playbar_playlist_btn"]') ||
+      document.querySelector('[data-testid="tid_playbar_playlist_btn"]');
+    queueRequest={open,button};
+    if(open) document.body.setAttribute('data-hl-queue-pending','');
+    clearTimeout(queueTimeout);
+    // 原生按钮缺席或侧栏打开失败时，按真正显示的面板恢复按钮状态。
+    queueTimeout=setTimeout(()=>{finishQueueRequest();refreshAllViews();},1500);
   }
   function syncTranslation(state,snapshot) {
     const button=state.views?.translation;
@@ -395,11 +425,11 @@ export function installPlayback(css) {
   }
   function refreshViews(state) {
     if(!state.views || !state.page) return;
+    syncQueueRequest();
     selectView(state,queueOpen()?'queue':lyricsShown?'lyrics':'none');
     syncTranslation(state,state.store?.getState());
     // 缩放期间不读几何。停稳后 refreshSizes 再走一遍。
     if(!resizing) { placeQueueFrame(state); placeVolume(state); alignQueueAnchor(state); }
-    reportGlass();
   }
   function placeQueueFrame(state) {
     // 侧栏挂在 body 下。按右栏（标签与歌词）实际矩形写入几何，宽窄布局通用。
@@ -457,69 +487,85 @@ export function installPlayback(css) {
       bubble.style.transformOrigin='100% 100%';
     }
   }
-  // ============ 原生玻璃 ============
-  // glass-controls 在主窗上方绘制标签与「更多」系统菜单。网页只上报锚点和状态，并执行回传的点击。
-  // 视图键由网页绘制：悬浮窗跨进程跟随主窗，缩放时必然落后一帧。
-  // apply-fonts.mjs 注册绑定 hlGlassState，并在悬浮窗就绪或退出时调用 __hlGlass。
-  const GLASS_TAB_LIFT=38; // 宽窗标签中心由 88 上移到 50，与网易云标题栏右侧控件同行。
-  let glassOn=false,glassSent='',glassFrame=0,resizing=false,resizeTimer=0;
-  function reportGlass() {
-    if(typeof window.hlGlassState!=='function') return;
-    let message={shown:false,viewport:[innerWidth,innerHeight]};
-    for(const [layout,state] of mounts) {
-      const page=state.page,tabs=layout.querySelector('[class^="TrackDisplayContainer_"] > .tab-group');
-      if(!glassOn || !layout.isConnected || !page?.dataset.hlPlayer || !tabs) continue;
-      // 播放页滑入、滑出或进入评论时隐藏悬浮窗。
-      const settled=Math.abs(page.getBoundingClientRect().top)<1;
-      const shown=document.visibilityState==='visible' && layout.clientWidth>0 && settled && page.dataset.hlScene!=='comment';
-      message={shown,viewport:[innerWidth,innerHeight]};
-      // 歌词栏让位给播放列表或整体隐藏时，标签随之隐藏。
-      const items=[...tabs.children],t=tabs.getBoundingClientRect();
-      if(page.dataset.hlView==='lyrics') message.tabs={x:Math.round(t.left),cy:Math.round(t.top+t.height/2-GLASS_TAB_LIFT),
-        items:items.map(item=>item.textContent.trim()),selected:Math.max(0,items.findIndex(item=>item.classList.contains('active')))};
-      break;
+  // ============ 顶部标签 ============
+  function bindTabs(tabs,page) {
+    const controller=new AbortController(),options={passive:true,signal:controller.signal};
+    let bounds,selected;
+    function setLength(style,name,px) {
+      const value=px+'px';
+      if(style.getPropertyValue(name)!==value) style.setProperty(name,value);
     }
-    const text=JSON.stringify(message);
-    if(text===glassSent) return;
-    glassSent=text;
-    window.hlGlassState(text);
+    function measure() {
+      if(resizing || !page.dataset.hlPlayer || page.dataset.hlView!=='lyrics') {bounds=null;return;}
+      const r=tabs.getBoundingClientRect(),p=page.getBoundingClientRect();
+      const x=selected?.offsetLeft??0,w=selected?.offsetWidth??0;
+      bounds=r;
+      for(const [edge,origin] of [['left',p.left],['right',p.left],['top',p.top],['bottom',p.top]]) {
+        setLength(page.style,'--hl-tabs-'+edge,r[edge]-origin);
+      }
+      setLength(tabs.style,'--hl-tab-x',x);
+      setLength(tabs.style,'--hl-tab-width',w);
+    }
+    function syncSelection() {
+      selected=tabs.querySelector('.tab.active');
+      for(const tab of tabs.querySelectorAll('.tab')) {
+        if(tab.tagName!=='BUTTON' && tab.tabIndex!==0) tab.tabIndex=0;
+        if(tab.tagName!=='BUTTON' && tab.getAttribute('role')!=='button') tab.setAttribute('role','button');
+        const pressed=String(tab===selected);
+        if(tab.getAttribute('aria-pressed')!==pressed) tab.setAttribute('aria-pressed',pressed);
+      }
+    }
+    // 网易云保留标签点击与选中状态，键盘复用同一点击动作。
+    tabs.addEventListener('keydown',event=>{
+      if(event.target.matches('.tab:not(button)') && (event.key==='Enter' || event.key===' ')) {
+        event.preventDefault();event.target.click();
+      }
+    },{signal:controller.signal});
+    page.addEventListener('pointermove',event=>{
+      if(!page.hasAttribute('data-hl-covered') || page.dataset.hlView!=='lyrics' || page.dataset.hlScene==='comment') {
+        bounds=null;tabs.removeAttribute('data-hl-near');return;
+      }
+      if(resizing || event.pointerType==='touch') return;
+      bounds??=tabs.getBoundingClientRect();
+      const near=event.clientX>=bounds.left-24 && event.clientX<=bounds.right+24 && event.clientY<=bounds.bottom+16;
+      tabs.toggleAttribute('data-hl-near',near);
+    },options);
+    page.addEventListener('pointerleave',()=>{bounds=null;tabs.removeAttribute('data-hl-near');},options);
+    const observer=new MutationObserver(records=>{
+      if(records.some(record=>record.target!==page)) syncSelection();
+      measure();
+    });
+    observer.observe(tabs,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});
+    observer.observe(page,{attributes:true,attributeFilter:['data-hl-covered','data-hl-player','data-hl-view']});
+    // 标签自身换宽才校准。连续窗口缩放由 refreshSizes 在停稳后统一测量。
+    const size=new ResizeObserver(measure);
+    size.observe(tabs);
+    syncSelection();measure();
+    return {measure,dispose(){controller.abort();observer.disconnect();size.disconnect();}};
   }
-  function scheduleGlass() {
-    // 缩放期间标签隐藏，不逐帧测量。停稳后 refreshSizes 经 refreshViews 补报。
-    if(resizing) return;
-    if(!glassFrame) glassFrame=requestAnimationFrame(()=>{glassFrame=0;reportGlass();});
-  }
-  window.__hlGlass=on=>{
-    glassOn=Boolean(on);
-    document.documentElement.toggleAttribute('data-hl-glass',glassOn);
-    glassSent='';
-    reportGlass();
-  };
-  // 系统菜单按网页菜单的按钮与分隔线生成。选中项按序号回到对应按钮执行，两套菜单共用一份动作。
-  let menuItems=[];
+
+  // ============ 系统菜单 ============
+  let menuReady=false,openMenu,resizing=false,resizeTimer=0;
+  window.__hlMenuReady=on=>{menuReady=on;};
   function openNativeMenu(details,summary,list) {
-    if(!glassOn || typeof window.hlGlassState!=='function') return false;
+    if(!menuReady || typeof window.hlMenuRequest!=='function') return false;
+    if(openMenu) return true;
     details.ontoggle?.();
-    menuItems=[...list.children];
-    const r=summary.getBoundingClientRect();
-    const items=menuItems.map(item=>item.tagName==='HR' ? {separator:true} :
+    const elements=[...list.children];
+    const items=elements.map(item=>item.tagName==='HR' ? {separator:true} :
       {title:item.textContent,checked:item.getAttribute('aria-checked')==='true'});
-    window.hlGlassState(JSON.stringify({menu:{x:Math.round(r.left),y:Math.round(r.bottom+6),items}}));
+    openMenu={details,elements};
+    const r=summary.getBoundingClientRect();
+    window.hlMenuRequest(JSON.stringify({x:Math.round(r.left),y:Math.round(r.bottom+6),viewport:[innerWidth,innerHeight],items}));
     return true;
   }
-  window.__hlGlassTap=text=>{
-    const {tap,index}=JSON.parse(text);
-    if(tap==='menu') { menuItems[index]?.click(); return; }
-    for(const [layout,state] of mounts) {
-      if(!layout.isConnected || !state.views) continue;
-      if(tap==='tab') layout.querySelector('[class^="TrackDisplayContainer_"] > .tab-group')?.children[index]?.click();
-      break;
-    }
-    setTimeout(reportGlass,60);
+  window.__hlMenuReply=({index,fallback})=>{
+    const menu=openMenu;
+    openMenu=null;
+    if(!menu?.details.isConnected) return;
+    if(fallback) menu.details.open=true;
+    else menu.elements[index]?.click();
   };
-  for(const type of ['resize','visibilitychange']) (type==='resize'?window:document).addEventListener(type,scheduleGlass);
-  // 播放页滑入与评论切换由 CSS 过渡完成。过渡结束后上报最终位置。
-  for(const type of ['transitionend','animationend']) document.addEventListener(type,scheduleGlass,{capture:true,passive:true});
   function refreshAllViews() { for(const item of mounts.values()) refreshViews(item); }
   function mountViews(layout,state) {
     if(!state.views) {
@@ -547,31 +593,22 @@ export function installPlayback(css) {
       const press=()=>{wasOpen=queueOpen();};
       pair.addEventListener('pointerdown',press,true);
       const hadQueue=event=>event.detail ? wasOpen : queueOpen();
+      pair.onmousedown=event=>event.stopPropagation();
       queue.onclick=event=>{
-        const closing=hadQueue(event);
-        selectView(state,closing ? (lyricsShown?'lyrics':'none') : 'queue');
-        if(closing) closeQueue();
-        else {
-          document.body.setAttribute('data-hl-queue-pending','');
-          setTimeout(()=>document.body.removeAttribute('data-hl-queue-pending'),1500);
-          (state.page?.querySelector('.page-footer [data-testid="tid_playbar_playlist_btn"]') ||
-            document.querySelector('[data-testid="tid_playbar_playlist_btn"]'))?.click();
-        }
-        // 侧栏先挂空壳再渲染列表。两次刷新覆盖挂载前后。
-        setTimeout(refreshAllViews,60);setTimeout(refreshAllViews,400);
+        requestQueue(state,!hadQueue(event));
+        refreshViews(state);
       };
       // 两键互斥，逻辑同 Apple Music：队列打开时按歌词键直接切到歌词；否则歌词键开关歌词栏。
       // 队列键关闭队列后回到打开前的视图。
       lyrics.onclick=event=>{
         const closing=hadQueue(event);
         const next=closing || !lyricsShown;
-        selectView(state,next?'lyrics':'none');
-        if(closing) closeQueue();
         if(next!==lyricsShown) {
           lyricsShown=next;
           try { localStorage.setItem('hl-lyrics',lyricsShown?'on':'off'); } catch {}
         }
-        setTimeout(refreshAllViews,60);
+        if(closing) requestQueue(state,false);
+        refreshViews(state);
       };
       single.append(translation);pair.append(lyrics,queue);
       group.append(single,pair);
@@ -602,6 +639,10 @@ export function installPlayback(css) {
       state = {art,select,page:layout.closest('[class^="VinylPageContainer_"]')};
       mounts.set(layout,state);
     }
+    if(state.tabs!==tabs) {
+      state.tabTracker?.dispose();
+      state.tabs=tabs;state.tabTracker=bindTabs(tabs,state.page);
+    }
     if (state.art.parentNode !== layout) layout.insertBefore(state.art,layout.querySelector(':scope > .display'));
     if (state.select.parentNode !== tabs.parentNode) tabs.after(state.select);
     mountControls(layout,state);
@@ -612,6 +653,7 @@ export function installPlayback(css) {
     for (const [layout,item] of mounts) {
       if (layout.isConnected) continue;
       item.unsubscribe?.();
+      item.tabTracker?.dispose();
       item.pageMotion?.dispose();
       item.railKeeper?.dispose();
       item.likeObserver?.disconnect();
@@ -637,16 +679,11 @@ export function installPlayback(css) {
   });
   observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset','data-log']});
   function refreshSizes() {
-    for(const [layout,state] of mounts) if(layout.isConnected) { sync(layout,state.select); refreshViews(state); }
+    for(const [layout,state] of mounts) if(layout.isConnected) { sync(layout,state.select); refreshViews(state); state.tabTracker?.measure(); }
   }
   wideWindow.addEventListener('change',refreshSizes);
   // CSS 随窗口逐帧排版。拖动期间不读几何，停稳后才重排控件并按最终尺寸申请高清封面。
   window.addEventListener('resize',()=>{
-    // 悬浮标签跨进程跟随，缩放时必然落后。开始缩放即隐藏，停稳后按新锚点恢复。
-    if(!resizing && glassOn && typeof window.hlGlassState==='function') {
-      glassSent=JSON.stringify({shown:false,viewport:[innerWidth,innerHeight]});
-      window.hlGlassState(glassSent);
-    }
     resizing=true;
     clearTimeout(resizeTimer);
     resizeTimer=setTimeout(()=>{resizing=false;refreshSizes();},150);
@@ -662,6 +699,6 @@ export function installPlayback(css) {
     }
   },800);
   scan();
-  // 页面重载后由此握手。apply-fonts.mjs 收到后按悬浮窗状态回调 __hlGlass。
-  if(typeof window.hlGlassState==='function') window.hlGlassState('{"hello":true}');
+  // 新文档向菜单助手查询就绪状态。
+  if(typeof window.hlMenuRequest==='function') window.hlMenuRequest('hello');
 }

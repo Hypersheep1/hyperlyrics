@@ -63,4 +63,4 @@ for (let i = 0; i < apps.count; i++) {
 }
 JXA
 /usr/bin/open /Applications/NetEaseMusic.app
-print '部署完成。打开一首歌的歌词页即可使用。'
+print '部署完成。打开一首歌的歌词页即可使用。需要恢复原版时，双击同目录的「一键卸载.command」。'

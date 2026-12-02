@@ -1,0 +1,96 @@
+<!doctype html>
+<!--
+  [INPUT]: 加载播放页使用的背景和歌词渲染器。色场使用真实 WebGL。
+  [OUTPUT]: 记录缩放期间的画布重分配、节拍订阅与歌词高度读取。
+  [POS]: 检查连续尺寸变化和停稳后的恢复。实机拖窗单独验证。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>播放页缩放回归</title>
+<style>
+  [data-hl-layout] {width:400px; height:340px; position:relative}
+  .area {height:260px}
+  .hl-backdrop {background:#222}
+  img {width:20px}
+</style>
+<body>
+<pre id="result">正在检查缩放期间的渲染</pre>
+<main class="VinylPageContainer_test" data-hl-scene="song">
+  <div data-hl-layout="wide">
+    <div data-testid="tid_vinylcover_cover"><img alt=""></div>
+    <div class="area lyric-mode"><ul class="lyric"></ul></div>
+  </div>
+  <div class="page-footer"><div class="slider-vinyl"><input type="range" value="0"></div></div>
+</main>
+<script type="module">
+import { installBackdrop } from '../src/backdrop.mjs';
+import { installLyricMotion } from '../src/lyric-motion.mjs';
+const paint = () => new Promise(requestAnimationFrame);
+const check = (condition, message) => { if (!condition) throw Error(message); };
+const layout = document.querySelector('[data-hl-layout]'), image = layout.querySelector('img');
+const output = document.querySelector('#result'), name = 'prefers-reduced-motion';
+const reduced = matchMedia('(' + name + ': reduce)').matches;
+const readings = {height:0, allocations:0, listening:false};
+function count(element, key, prototype, onRead, onWrite) {
+  const original = Object.getOwnPropertyDescriptor(prototype, key);
+  Object.defineProperty(element, key, {
+    get() {onRead?.(); return original.get.call(this);},
+    set(value) {onWrite?.(); original.set.call(this,value);}
+  });
+}
+async function run() {
+  const list = layout.querySelector('ul');
+  for (let i = 0; i < 30; i++) {
+    const row = document.createElement('li');
+    row.className = 'line'; row.dataset.time = i;
+    row.innerHTML = '<p>一行示例歌词</p>'; list.append(row);
+  }
+  image.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>');
+  await image.decode();
+  const beats = {
+    start() {readings.listening=true;}, stop() {readings.listening=false;},
+    read() {return {pulse:0,energy:0};}
+  };
+  for (const render of [installLyricMotion,installBackdrop])
+    Function('location','createBeatTap','(' + render.toString() + ')(createBeatTap)')({protocol:'orpheus:'}, () => beats);
+  const deadline = performance.now() + 3000;
+  while ((!layout.closest('main').hasAttribute('data-hl-painted') || !layout.querySelector('[aria-current="true"]')) && performance.now() < deadline) await paint();
+  check(layout.closest('main').hasAttribute('data-hl-painted'), '背景没有完成首帧');
+  const stage = layout.querySelector('.hl-stage'), canvas = layout.querySelector('canvas.hl-backdrop');
+  count(stage,'clientHeight',Element.prototype,() => readings.height++);
+  for (const key of ['width','height']) count(canvas,key,HTMLCanvasElement.prototype,null,() => readings.allocations++);
+  const idleUntil = performance.now() + 350;
+  while (performance.now() < idleUntil) await paint();
+  const idleReads = readings.height;
+  layout.style.width = '410px';
+  await paint(); await paint();
+  const heldWidth = canvas.width;
+  readings.allocations = 0;
+  let listenedDuringDrag = false;
+  for (let i = 1; i <= 24; i++) {
+    layout.style.width = (410 + i * 3) + 'px';
+    // 封面加载与拖动可以同帧发生。
+    image.dispatchEvent(new Event('load'));
+    await paint();
+    listenedDuringDrag ||= readings.listening;
+  }
+  const allocationsDuringDrag = readings.allocations, endWidth = canvas.width;
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await paint(); await paint();
+  const stats = {idleReads, allocationsDuringDrag, listenedDuringDrag, heldWidth, endWidth, settledWidth:canvas.width};
+  output.textContent = JSON.stringify(stats);
+  check(idleReads === 0, '播放行未变时仍在读取舞台高度');
+  check(!listenedDuringDrag, '画布冻结期间仍在采集节拍');
+  check(allocationsDuringDrag === 0 && endWidth === heldWidth, '拖动过程中重新分配了背景画布');
+  check(canvas.width === Math.round(482 * .35), '缩放结束后画布分辨率错误');
+  check(readings.listening === !reduced, '缩放结束后的节拍订阅错误');
+  check(!stage.hasAttribute('data-live-resize') && stage.querySelector('[aria-current="true"]'), '停稳后歌词没有恢复');
+}
+try {
+  await run(); output.dataset.status='passed';
+} catch (e) {
+  output.textContent += '\n' + e.message; output.dataset.status='failed';
+}
+</script>
+</html>

@@ -1,17 +1,18 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证译文开关、视图恢复及两个方向的选中圆位移。
+  [OUTPUT]: 验证顶部标签、译文、异步侧栏切换及选中圆位移。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
 <html lang="zh-CN">
 <meta charset="utf-8">
 <title>播放页控件回归</title>
+<style>body{margin:0}.page-header{position:absolute;z-index:1;inset:0 0 auto;height:72px;pointer-events:auto}#result{position:fixed;bottom:0;pointer-events:none;margin:0}</style>
 <pre id="result">正在验证翻译与视图切换…</pre>
-<main class="VinylPageContainer_test">
+<main class="VinylPageContainer_test"><div class="page-header draggable"></div>
   <div><div class="VinylPageLayoutContainer_test"><div class="display">
-    <div class="TrackDisplayContainer_test"><div class="tab-group">歌词</div><div class="area"></div></div>
+    <div class="TrackDisplayContainer_test"><ul class="tab-group"><li class="tab active">歌词</li><li class="tab">百科</li><li class="tab">相似推荐</li></ul><div class="area"></div></div>
   </div></div></div>
   <div class="page-footer"><div class="middle"><button data-testid="tid_playbar_playlist_btn">播放列表</button></div></div>
 </main>
@@ -39,15 +40,41 @@ query('.middle').__reactFiberTest = {memoizedProps:{store:{
     refresh();
   }
 }}};
+const mountDelay = 110, unmountDelay = 220;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+let opens = 0, closes = 0;
 query('[data-testid="tid_playbar_playlist_btn"]').onclick = () => {
-  const sheet = document.createElement('div');
-  sheet.id = 'page_pc_playlist';
-  const close = () => sheet.remove();
-  sheet.__reactFiberTest = {memoizedProps:{onCancel:close, onClose:close}};
-  document.body.append(sheet);
+  opens++;
+  setTimeout(() => {
+    const sheet = document.createElement('div');
+    sheet.id = 'page_pc_playlist';
+    const close = () => {
+      closes++;
+      setTimeout(() => sheet.remove(), unmountDelay);
+    };
+    sheet.__reactFiberTest = {memoizedProps:{onCancel:close, onClose:close}};
+    document.body.append(sheet);
+  }, mountDelay);
 };
 
+// 网易云侧栏通过外部按下事件关闭。视图键自己完成切换。
+document.addEventListener('mousedown',event => {
+  const sheet = query('#page_pc_playlist');
+  if (sheet && !sheet.contains(event.target)) sheet.__reactFiberTest.memoizedProps.onCancel();
+});
+function clickWithMouse(button) {
+  button.dispatchEvent(new PointerEvent('pointerdown', {pointerType:'mouse', bubbles:true}));
+  button.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, detail:1}));
+  button.dispatchEvent(new MouseEvent('click', {bubbles:true, detail:1}));
+}
+
 async function verify() {
+  const group = query('.tab-group'), tabs = [...group.children];
+  let nativeClicks = 0;
+  for (const tab of tabs) tab.onclick = () => {
+    nativeClicks++;
+    for (const item of tabs) item.classList.toggle('active', item === tab);
+  };
   const css = playbackStyle({miniIcon:'', transport:'', speakers:''});
   const install = Function('location','localStorage','css','(' + installPlayback.toString() + ')(css)');
   const mount = rules => install({protocol:'orpheus:'}, {getItem:() => null, setItem() {}}, rules);
@@ -78,6 +105,37 @@ async function verify() {
   translation.click();
   check(translation.disabled && String(actions) === 'true,false', '无译文时仍能切换翻译');
 
+  // 宽窗使用网易云的可拖动标题栏。标签与标题栏各自接收点击。
+  const select = query('.hl-layout-select');
+  const oldMode = select.value;
+  for (const mode of ['wide','portrait']) {
+    select.value = mode; select.onchange();
+    await paint(); await paint();
+    const material = getComputedStyle(group), right = getComputedStyle(pair);
+    check(material.backdropFilter === right.backdropFilter && material.backgroundImage === right.backgroundImage, '顶部玻璃材质不同');
+    const r = tabs[1].getBoundingClientRect();
+    check(tabs[1].contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2)), '标题栏遮挡原生标签');
+    check(query('.page-header').contains(document.elementFromPoint(3,3)), '标题栏其余区域无法命中');
+    tabs[1].click();
+    tabs[2].dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    await paint();
+    check(tabs[2].getAttribute('aria-pressed') === 'true' && group.style.getPropertyValue('--hl-tab-x') === tabs[2].offsetLeft+'px', '标签点击或键盘选择未同步');
+  }
+  check(nativeClicks === 4, '网易云标签点击次数错误');
+  select.value = oldMode; select.onchange();
+  await paint();
+  // 拖窗时只改 CSS 排版。等待已有的 150 毫秒缩放计时器校准标题栏与选中条。
+  let measures=0;
+  const box=group.getBoundingClientRect.bind(group);
+  group.getBoundingClientRect=()=>{measures++;return box();};
+  window.dispatchEvent(new Event('resize'));
+  group.style.minWidth=(Math.ceil(box().width)+8)+'px';
+  await paint(); await paint();
+  check(measures===0,'连续缩放期间同步读取了标签几何');
+  await wait(210);
+  check(measures>0,'缩放停稳后未校准标签');
+  delete group.getBoundingClientRect;
+  group.style.removeProperty('min-width');
   const single = translation.getBoundingClientRect(), double = pair.getBoundingClientRect();
   check(single.width === 36 && double.width === 72 && Math.abs(double.left - single.right - 6) < 1, '玻璃控件尺寸或间距偏移');
   check(getComputedStyle(translation.parentElement).backdropFilter === getComputedStyle(pair).backdropFilter, '两组按钮的玻璃材质不同');
@@ -86,14 +144,17 @@ async function verify() {
   const indicator = () => new DOMMatrixReadOnly(getComputedStyle(pair, '::after').transform).m41;
   async function switchView(button, view, start, end) {
     check(indicator() === start, '选中圆起点错误');
-    button.click();
-    const deadline = performance.now() + 1200;
-    let x, moved = false;
+    clickWithMouse(button);
+    const startTime = performance.now(), deadline = startTime + 1200;
+    let x, previous = start, moved = false;
     do {
       await paint();
       x = indicator();
+      check(page.dataset.hlView === view, '切换中被旧侧栏状态改回 ' + page.dataset.hlView);
+      check((x - previous) * Math.sign(end - start) >= -.05, '选中圆在切换中折返');
+      previous = x;
       if (x > 0 && x < single.width) moved = true;
-    } while (x !== end && performance.now() < deadline);
+    } while ((x !== end || performance.now() - startTime < Math.max(mountDelay, unmountDelay) + 100) && performance.now() < deadline);
     check(page.dataset.hlView === view && x === end, '选中圆未到达 ' + view);
     check(reduced ? !moved : moved, '选中圆的滑动与系统动态效果设置不符');
   }
@@ -105,6 +166,19 @@ async function verify() {
   check(page.dataset.hlView === 'queue', '收起歌词后未能打开队列');
   queue.click();
   check(page.dataset.hlView === 'none', '关闭队列未恢复之前的视图');
+  await wait(mountDelay + unmountDelay + 100);
+  check(!query('#page_pc_playlist') && page.dataset.hlView === 'none', '快速关队列后迟到的侧栏重新出现');
+  check(opens === 2 && closes === 2, '原生侧栏重复开关');
+
+  queue.click();
+  await wait(mountDelay + 40);
+  lyrics.click();
+  queue.click();
+  await wait(unmountDelay + mountDelay + 100);
+  check(query('#page_pc_playlist') && page.dataset.hlView === 'queue', '队列退出中重新打开失败');
+  query('#page_pc_playlist').__reactFiberTest.memoizedProps.onCancel();
+  await wait(unmountDelay + 80);
+  check(page.dataset.hlView === 'lyrics', '在原生侧栏关闭队列后未能恢复歌词');
 }
 
 const result = query('#result');

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。鼓点驱动扭曲幅度、流速与亮度。拖窗时拉伸上一帧，进入评论时停绘。首帧覆盖后收起原生背景。
- * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布不可见时释放 PCM 订阅。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。鼓点驱动扭曲幅度、流速与亮度。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
+ * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放 PCM 订阅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function installBackdrop(createBeatTap) {
@@ -152,9 +152,9 @@ export function installBackdrop(createBeatTap) {
       if (on) beats.start(); else beats.stop();
     }
     function schedule() {
-      const drawing = painted && canDraw();
+      const drawing = painted && !resizeTimer && canDraw();
       listen(drawing && !reduced.matches);
-      if (!frame && !resizeTimer && drawing) frame = requestAnimationFrame(draw);
+      if (!frame && drawing) frame = requestAnimationFrame(draw);
     }
     // 封面中心作为鼓点推开的圆心。宽窗在左栏，窄窗在顶部。
     function focus() {
@@ -181,36 +181,41 @@ export function installBackdrop(createBeatTap) {
     }
     function resizeCanvas() {
       const width = Math.max(64,Math.round(layout.clientWidth*SCALE)), height = Math.max(64,Math.round(layout.clientHeight*SCALE));
-      if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
       center = focus();
     }
     function update() {
-      if (!canDraw()) { listen(false); return; }
+      if (!canDraw() || resizeTimer) { listen(false); return; }
       const image = layout.querySelector(coverSelector);
-      if (!image?.complete || !image.naturalWidth) return;
-      const nextUrl = image.currentSrc || image.src;
-      if (nextUrl !== url) {
+      const nextUrl = image?.complete && image.naturalWidth ? image.currentSrc || image.src : null;
+      if (nextUrl && nextUrl !== url) {
         renderer.upload(sampleCover(image));
         // 首帧直接显示新封面，之后的换歌交叉淡变。
         changedAt = painted && !reduced.matches ? performance.now() : -1e9;
         url = nextUrl;
         painted = true;
       }
+      if (!painted) return;
       resizeCanvas();
       schedule();
     }
     const resize = new ResizeObserver(([entry]) => {
       const shown = entry.contentRect.width > 0 && entry.contentRect.height > 0;
-      if (visible && shown && lastDraw!==undefined && !reduced.matches) {
-        // CSS 拉伸已绘制的色场。尺寸稳定后按新尺寸恢复流动。
-        cancelAnimationFrame(frame);
-        frame = 0;
+      if (visible && shown && lastDraw!==undefined) {
+        // 拖动期间复用上一帧。封面载入与节拍订阅一起等到尺寸稳定。
+        if (!resizeTimer) { cancelAnimationFrame(frame); frame = 0; listen(false); }
         clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(() => { resizeTimer = 0; resizeCanvas(); schedule(); },110);
+        resizeTimer = setTimeout(() => { resizeTimer = 0; update(); },110);
+        return;
       }
-      if (visible === shown) return;
       visible = shown;
-      if (shown) update(); else listen(false);
+      if (shown) update();
+      else {
+        clearTimeout(resizeTimer); resizeTimer = 0;
+        cancelAnimationFrame(frame); frame = 0;
+        listen(false);
+      }
     });
     resize.observe(layout);
     views.set(layout,{update,dispose() {

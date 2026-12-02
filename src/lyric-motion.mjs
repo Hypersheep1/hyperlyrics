@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供长音绘制。
  * [OUTPUT]: installLyricMotion 绘制逐词进度。点击即定位，停滚 1.5 秒后自动跟随当前行。
- * [POS]: 播放时钟决定选中行。点击与双向回位按屏上位移使用同一弹簧曲线。
+ * [POS]: 播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function installLyricMotion(createWordEmphasis) {
@@ -20,19 +20,8 @@ export function installLyricMotion(createWordEmphasis) {
       grid-template-rows:auto minmax(0,1fr);align-items:center;row-gap:var(--hl-tab-gap);}
     [data-hl-layout] [class^="TrackDisplayContainer_"] > .area {
       grid-column:1/-1;grid-row:2;width:100%;height:100%;min-height:0;box-sizing:border-box;}
-    [data-hl-layout] [class^="TrackDisplayContainer_"] > :is(.tab-group,.hl-layout-select) {
-      position:relative;z-index:1;grid-row:1;margin:0;-webkit-app-region:no-drag;
-      opacity:0;transition:opacity .2s;background:#332923cc;border-radius:12px;}
-    [data-hl-layout] .tab-group {grid-column:1;justify-self:start;max-width:100%;}
-    [data-hl-layout] .hl-layout-select {grid-column:2;justify-self:end;max-width:100%;}
-    [data-hl-layout] [class^="TrackDisplayContainer_"]:is(:has(> :is(.tab-group,.hl-layout-select):is(:hover,:focus-within)),:has(> .area:not(.lyric-mode))) > :is(.tab-group,.hl-layout-select) {opacity:1;}
-    @media(max-width:680px) {
-      [data-hl-layout] .tab-group .tab {font-size:12px;padding-inline:6px;}
-      [data-hl-layout] .hl-layout-select {font-size:12px;}
-    }
+    [data-hl-layout] .hl-layout-select {grid-column:2;grid-row:1;justify-self:end;max-width:100%;}
     [data-hl-layout="portrait"] [class^="TrackDisplayContainer_"] {row-gap:2px;}
-    [data-hl-layout="portrait"] .tab-group {padding:2px;}
-    [data-hl-layout="portrait"] .tab-group .tab {height:22px;line-height:22px;}
     [data-hl-layout] .hl-words {pointer-events:none;color:#ffffff59;}
     [data-hl-layout] .hl-word[data-fill="lit"] {color:white;}
     [data-hl-layout] .hl-word[data-fill="partial"] {
@@ -569,9 +558,9 @@ export function installLyricMotion(createWordEmphasis) {
     // 时钟与原生选中行都缺席时保持当前行，不回到首行。
     if(next<0 && index>=0 && !Number.isFinite(time)) next=index;
     // 收起时舞台无尺寸，等展开后按实际尺寸排版。
-    if(stage.clientHeight) {
-      if(manualUntil && now>=manualUntil) followCurrent(next,now);
-      else if(geometryDirty || next!==index) show(next);
+    const resume=manualUntil && now>=manualUntil;
+    if((resume || geometryDirty || next!==index) && stage.clientHeight) {
+      if(resume) followCurrent(next,now); else show(next);
     }
     return entries[next]?.button;
   }
