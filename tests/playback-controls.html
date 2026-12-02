@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证播放进度与歌词定位在分批挂载和替换后恢复。覆盖标签、译文与侧栏切换。
+  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。系统菜单断线后可再次打开。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -12,11 +12,13 @@
 <pre id="result">正在验证播放控件…</pre>
 <main class="VinylPageContainer_test"><div class="page-header draggable"></div>
   <div><div class="VinylPageLayoutContainer_test"><div class="display">
+    <div class="TrackTitleContainer_test"><div class="title">菜单重连测试</div></div>
     <div class="TrackDisplayContainer_test"><ul class="tab-group"><li class="tab active">歌词</li><li class="tab">百科</li><li class="tab">相似推荐</li></ul><div class="area"></div></div>
   </div></div></div>
   <div class="page-footer"><div><div class="slider-vinyl" style="position:relative;width:300px;--track-precent:20%"><div class="track"></div><input type="range" min="0" max="100" step="0.1" value="20"></div></div><div class="middle"><button data-testid="tid_playbar_playlist_btn">播放列表</button></div></div>
 </main>
 <script type="module">
+import { createHostAdapter } from '../src/host.mjs';
 import { installPlayback } from '../src/playback.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
 import { installLyricMotion } from '../src/lyric-motion.mjs';
@@ -119,7 +121,7 @@ async function verify() {
     for (const item of tabs) item.classList.toggle('active', item === tab);
   };
   const css = playbackStyle({miniIcon:'', transport:'', speakers:''});
-  const install = Function('location','localStorage','css','(' + installPlayback.toString() + ')(css)');
+  const install = Function('location','localStorage','css','const createHostAdapter='+createHostAdapter+';(' + installPlayback.toString() + ')(css)');
   const mount = rules => install({protocol:'orpheus:'}, {getItem:() => null, setItem() {}}, rules);
   const legacy = document.createElement('style');
   legacy.id = 'hl-playback-style';
@@ -165,6 +167,19 @@ async function verify() {
     check(tabs[2].getAttribute('aria-pressed') === 'true' && group.style.getPropertyValue('--hl-tab-x') === tabs[2].offsetLeft+'px', '标签点击或键盘选择未同步');
   }
   check(nativeClicks === 4, '网易云标签点击次数错误');
+  let menuRequests=0;
+  window.hlMenuRequest=()=>{menuRequests++;};
+  const summary=query('.hl-actions summary');
+  window.__hlMenuReady(true);
+  summary.click();summary.click();
+  check(menuRequests===1,'同一菜单重复请求');
+  window.__hlMenuReady(true);
+  summary.click();
+  check(menuRequests===2,'系统菜单重连后无法打开');
+  window.__hlMenuReply({fallback:true});
+  check(summary.parentElement.open,'系统菜单后备未展开');
+  summary.parentElement.open=false;
+  window.__hlMenuReady(false);
   select.value = oldMode; select.onchange();
   await paint();
   // 在同一帧的 ResizeObserver 通知中检查拖动。两帧之间系统可能已经判定停稳。
@@ -225,15 +240,19 @@ async function verify() {
   check(!query('#page_pc_playlist') && page.dataset.hlView === 'none', '快速关队列后迟到的侧栏重新出现');
   check(opens === 2 && closes === 2, '原生侧栏重复开关');
 
+  async function untilQueue(test) {
+    const deadline=performance.now()+1500;
+    while(!test() && performance.now()<deadline) await paint();
+    return test();
+  }
   queue.click();
-  await wait(mountDelay + 40);
+  const previousSheet=await untilQueue(()=>query('#page_pc_playlist'));
+  check(previousSheet,'原生侧栏未挂载');
   lyrics.click();
   queue.click();
-  await wait(unmountDelay + mountDelay + 100);
-  check(query('#page_pc_playlist') && page.dataset.hlView === 'queue', '队列退出中重新打开失败');
+  check(await untilQueue(()=>query('#page_pc_playlist') && query('#page_pc_playlist')!==previousSheet && page.dataset.hlView==='queue'),'队列退出中重新打开失败');
   query('#page_pc_playlist').__reactFiberTest.memoizedProps.onCancel();
-  await wait(unmountDelay + 80);
-  check(page.dataset.hlView === 'lyrics', '在原生侧栏关闭队列后未能恢复歌词');
+  check(await untilQueue(()=>!query('#page_pc_playlist') && page.dataset.hlView==='lyrics'),'在原生侧栏关闭队列后未能恢复歌词');
 }
 
 // 歌词列表、页脚和标签分批挂载。原生播放状态先出现在页脚。
@@ -252,9 +271,9 @@ async function verifyRemount() {
     }};
     doc.querySelector('.middle').__reactFiberTest={memoizedProps:{store}};
     const rules=playbackStyle({miniIcon:'',transport:'',speakers:''});
-    win.Function('location','localStorage','css','('+installPlayback.toString()+')(css)')({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
+    win.Function('location','localStorage','css','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(css)')({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
     const lyrics='[1000,3000](1000,3000,0)第一句\n[4000,4000](4000,4000,0)第二句';
-    win.Function('location','fetch','('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')(
+    win.Function('location','fetch','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')(
       {protocol:'orpheus:'},async()=>({json:async()=>({yrc:{lyric:lyrics}})}));
     const nextFrame=()=>new Promise(r=>win.requestAnimationFrame(r));
     async function until(test){const until=performance.now()+1200;while(!test() && performance.now()<until)await nextFrame();return test();}
@@ -299,12 +318,28 @@ async function verifyRemount() {
     check(await until(()=>newPage.hasAttribute('data-hl-player') && nextFooter.querySelector('.hl-repeat')),'播放布局换到新页面后未重新挂载');
     button().click();
     check(newSeeks===1 && nextFooter.querySelectorAll('.hl-mode').length===2,'歌词定位或播放键仍绑定旧页面');
+    const list=layout.querySelector('ul.lyric'), native=list.cloneNode(true);
+    let sample;
+    native.__reactFiberTest={memoizedProps:{lyricLines:[],store:nextFooter.querySelector('.middle').__reactFiberTest.memoizedProps.store},
+      memoizedState:{memoizedState:{deps:[{source:{},subscribe(fn){sample=fn;return {unsubscribe(){}};}}]}}};
+    list.replaceWith(native);
+    check(await until(()=>sample && button()),'未接上原生歌词时钟');
+    playing.isLoadingFirst=true;
+    button().click();
+    const issued=newSeeks;
+    playing.isLoadingFirst=false;
+    sample({current:1});
+    for(let i=0;i<12;i++) win.__hlBeatClock(win.performance.now());
+    check(newSeeks===issued,'读取背景时钟重复提交定位');
+    check(await until(()=>newSeeks===issued+1),'引擎恢复后未补交最后一次定位');
+    await nextFrame();await nextFrame();
+    check(newSeeks===issued+1,'补交定位超过一次');
   } finally {frame.remove();}
 }
 
 const result = query('#result');
 try {
-  Function('location', '(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
+  Function('location', 'const createHostAdapter='+createHostAdapter+';(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
   await verify();
   await verifyProgress();
   await verifyRemount();

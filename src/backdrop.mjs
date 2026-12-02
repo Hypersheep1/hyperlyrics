@@ -1,26 +1,29 @@
 /**
- * [INPUT]: 播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。节拍从画面中心向外传播，只扭曲色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
+ * [INPUT]: host.mjs 提供封面选择器及缩放停稳时长。播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。节拍从画面中心向外传播，只扭曲色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。取色或 GPU 失效时显示原生背景，恢复后重绘。
  * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放节拍订阅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-export function installBackdrop(createBeatTap) {
+import { createHostAdapter } from './host.mjs';
+
+export function installBackdrop(createBeatTap, host = createHostAdapter()) {
   if (location.protocol !== 'orpheus:' || document.getElementById('hl-backdrop-style')) return;
   if (!document.body) {
-    document.addEventListener('DOMContentLoaded', () => installBackdrop(createBeatTap), {once:true});
+    document.addEventListener('DOMContentLoaded', () => installBackdrop(createBeatTap, host), {once:true});
     return;
   }
   // ============ 参数 ============
   const GRID = 4;            // 网格控制点 4×4，与 SwiftUI MeshGradient 的常用密度一致。
   const SCALE = .35;         // 画布分辨率相对 CSS 像素。色场平滑，低分辨率经 CSS 放大即可。
   const FADE = 650;          // 换歌交叉淡变，毫秒。
+  const FRAME_MS = 1000 / 30;
   const selector = '[data-hl-layout]';
-  const coverSelector = '[data-testid="tid_vinylcover_cover"] img';
+  const coverSelector = host.cover;
   const style = document.createElement('style');
   style.id = 'hl-backdrop-style';
   style.textContent = `
     .hl-backdrop { display:none; }
-    [data-hl-layout] > .hl-backdrop { display:block;position:absolute;inset:0;
+    [data-hl-layout] > .hl-backdrop:not([hidden]) { display:block;position:absolute;inset:0;
       width:100%;height:100%;z-index:-1;pointer-events:none; }
     [data-hl-player][data-hl-painted][data-hl-covered][data-hl-scene="song"] {will-change:auto;}
     [data-hl-player][data-hl-painted][data-hl-covered][data-hl-scene="song"] [class^="CoverBackgroundContainer_"] {background:none!important;}
@@ -95,12 +98,18 @@ export function installBackdrop(createBeatTap) {
   // 封面缩成 4×4 色网格。压缩明暗跨度时补回色度，保留弱光封面的色相。
   const sampler = surface(GRID,GRID).getContext('2d',{willReadFrequently:true});
   if (!sampler) return;
-  sampler.imageSmoothingQuality = 'high';
-  sampler.filter = 'contrast(.8) saturate(1.25)';
   function sampleCover(image) {
-    sampler.clearRect(0,0,GRID,GRID);
-    sampler.drawImage(image,0,0,GRID,GRID);
-    return sampler.getImageData(0,0,GRID,GRID);
+    try {
+      sampler.imageSmoothingQuality = 'high';
+      sampler.filter = 'contrast(.8) saturate(1.25)';
+      sampler.clearRect(0,0,GRID,GRID);
+      sampler.drawImage(image,0,0,GRID,GRID);
+      return sampler.getImageData(0,0,GRID,GRID);
+    } catch {
+      // 跨域封面会污染整个采样画布。重置后下一张同源封面仍能取色。
+      sampler.canvas.width = GRID;
+      return null;
+    }
   }
 
   function createRenderer(canvas) {
@@ -161,13 +170,14 @@ export function installBackdrop(createBeatTap) {
     const canvas = surface(64,64);
     canvas.className = 'hl-backdrop';
     canvas.setAttribute('aria-hidden','true');
-    const renderer = createRenderer(canvas);
+    let renderer = createRenderer(canvas);
     if (!renderer) return;
+    canvas.hidden = true;
     layout.prepend(canvas);
-    const page = layout.closest('[class^="VinylPageContainer_"]');
+    const page = layout.closest(host.page);
     let url, changedAt = -1e9, frame = 0, lastDraw, clock = 0, visible = false, painted = false, resizeTimer = 0, listening = false;
     function canDraw() {
-      return visible && !document.hidden && page?.dataset.hlScene!=='comment';
+      return renderer && visible && !document.hidden && page?.dataset.hlScene!=='comment';
     }
     // 背景实际绘制时才请求节拍。
     function listen(on) {
@@ -185,15 +195,37 @@ export function installBackdrop(createBeatTap) {
     function draw(now) {
       frame = 0;
       if (!canDraw()) { listen(false); return; }
+      const t = Math.min(1,(now-changedAt)/FADE);
+      if (!reduced.matches && t === 1 && Math.floor(now/FRAME_MS) === Math.floor(lastDraw/FRAME_MS)) {
+        schedule(); return;
+      }
       const elapsed = lastDraw === undefined ? 0 : Math.min(100,now-lastDraw)/1000;
       lastDraw = now;
       const waves=reduced.matches ? still : beats.read(now).waves;
       if (!reduced.matches) clock += elapsed*.5;
-      const t = Math.min(1,(now-changedAt)/FADE);
       renderer.draw({mixing:t*t*(3-2*t),time:clock,waves});
+      if (canvas.hidden) canvas.hidden = false;
       if (page && !page.hasAttribute('data-hl-painted')) page.setAttribute('data-hl-painted','');
       if (!reduced.matches || t < 1) schedule();
     }
+    function nativeBackground() {
+      cancelAnimationFrame(frame); frame = 0;
+      lastDraw = undefined; painted = false; canvas.hidden = true;
+      listen(false);
+      page?.removeAttribute('data-hl-painted');
+    }
+    function lost(event) {
+      event.preventDefault();
+      renderer = null;
+      url = undefined;
+      nativeBackground();
+    }
+    function restored() {
+      renderer = createRenderer(canvas);
+      update();
+    }
+    canvas.addEventListener('webglcontextlost',lost);
+    canvas.addEventListener('webglcontextrestored',restored);
     function resizeCanvas() {
       const width = Math.max(64,Math.round(layout.clientWidth*SCALE)), height = Math.max(64,Math.round(layout.clientHeight*SCALE));
       if (canvas.width !== width) canvas.width = width;
@@ -204,10 +236,12 @@ export function installBackdrop(createBeatTap) {
       const image = layout.querySelector(coverSelector);
       const nextUrl = image?.complete && image.naturalWidth ? image.currentSrc || image.src : null;
       if (nextUrl && nextUrl !== url) {
-        renderer.upload(sampleCover(image));
+        url = nextUrl;
+        const pixels = sampleCover(image);
+        if (!pixels) { nativeBackground(); return; }
+        renderer.upload(pixels);
         // 首帧直接显示新封面，之后的换歌交叉淡变。
         changedAt = painted && !reduced.matches ? performance.now() : -1e9;
-        url = nextUrl;
         painted = true;
       }
       if (!painted) return;
@@ -220,7 +254,7 @@ export function installBackdrop(createBeatTap) {
         // 拖动期间复用上一帧。封面载入与节拍订阅一起等到尺寸稳定。
         if (!resizeTimer) { cancelAnimationFrame(frame); frame = 0; listen(false); }
         clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(() => { resizeTimer = 0; update(); },110);
+        resizeTimer = setTimeout(() => { resizeTimer = 0; update(); },host.resizeDelay);
         return;
       }
       visible = shown;
@@ -236,6 +270,8 @@ export function installBackdrop(createBeatTap) {
       cancelAnimationFrame(frame);
       clearTimeout(resizeTimer);
       resize.disconnect();
+      canvas.removeEventListener('webglcontextlost',lost);
+      canvas.removeEventListener('webglcontextrestored',restored);
       listen(false);
       page?.removeAttribute('data-hl-painted');
       canvas.remove();

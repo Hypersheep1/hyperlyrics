@@ -18,6 +18,7 @@ body {margin:0}
 </div><div class="page-footer"><div class="slider-vinyl"><input type="range" max="20" value="0" step="any"></div></div></main>
 <pre id="result">正在采样歌词字形…</pre>
 <script type="module">
+import { createHostAdapter } from '../src/host.mjs';
 import { installLyricMotion } from '../src/lyric-motion.mjs';
 import { createWordEmphasis } from '../src/word-emphasis.mjs';
 const result = document.querySelector('#result');
@@ -34,7 +35,7 @@ async function verify() {
   const lyrics='[0,12001](0,1100,0)Butterflies (1100,1400,0)光 (2500,1200,0)飞 (3700,1400,0)潮汐 (5900,300,0)go '+
     '(6940,560,0)书(7500,510,0)里(8010,520,0)光 (8800,500,0)字 (9600,330,0)mor(10020,430,0)ning (11000,500,0)we (11420,430,0)are';
   const load=async()=>({json:async()=>({yrc:{lyric:lyrics}})});
-  Function('location','fetch','('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')({protocol:'orpheus:'},load);
+  Function('location','fetch','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')({protocol:'orpheus:'},load);
   const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   async function untilReady(){for(let i=0;i<40 && !document.querySelector('.hl-words');i++)await paint();}
   await untilReady();

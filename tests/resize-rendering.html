@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 加载播放页使用的背景和歌词渲染器。色场使用真实 WebGL。
-  [OUTPUT]: 记录缩放期间的画布重分配、节拍订阅与歌词高度读取。核对涟漪传播、全屏明度与减少动态。
+  [OUTPUT]: 核对缩放、画帧频率、涟漪和明度。验证丢失 GPU 上下文与取色失败后的恢复。
   [POS]: 真实 ResizeObserver 交付每次尺寸变化。可控时钟区分连续拖动和 110 毫秒停稳。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -24,6 +24,7 @@
   <div class="page-footer"><div class="slider-vinyl"><input type="range" value="0"></div></div>
 </main>
 <script type="module">
+import { createHostAdapter } from '../src/host.mjs';
 import { installBackdrop } from '../src/backdrop.mjs';
 import { installLyricMotion } from '../src/lyric-motion.mjs';
 const paint = () => new Promise(requestAnimationFrame);
@@ -74,7 +75,7 @@ async function run() {
   };
   const clock = resizeTimers();
   for (const render of [installLyricMotion,installBackdrop]) {
-    const install = Function('location','createBeatTap','setTimeout','clearTimeout','(' + render.toString() + ')(createBeatTap)');
+    const install = Function('location','createBeatTap','setTimeout','clearTimeout','const createHostAdapter='+createHostAdapter+';(' + render.toString() + ')(createBeatTap)');
     install({protocol:'orpheus:'}, () => beats, clock.set, clock.clear);
   }
   const deadline = performance.now() + 3000;
@@ -192,6 +193,47 @@ async function run() {
   check(canvas.width === Math.round(482 * .35), '缩放结束后画布分辨率错误');
   check(readings.listening === !reduced, '缩放结束后的节拍订阅错误');
   check(!stage.hasAttribute('data-live-resize') && stage.querySelector('[aria-current="true"]'), '停稳后歌词没有恢复');
+  const page = layout.closest('main');
+  async function until(test, message) {
+    const end = performance.now()+3500;
+    while (!test() && performance.now()<end) await paint();
+    check(test(),message);
+  }
+  const loss = gl.getExtension('WEBGL_lose_context');
+  check(loss,'测试环境无法模拟 WebGL 上下文丢失');
+  loss.loseContext();
+  await until(()=>canvas.hidden && !page.hasAttribute('data-hl-painted'),'丢失 GPU 后未显示原生背景');
+  check(!readings.listening,'GPU 离线时仍在采集节拍');
+  loss.restoreContext();
+  await until(()=>!canvas.hidden && page.hasAttribute('data-hl-painted'),'恢复 GPU 后未重新绘制封面');
+  check(gl.getParameter(gl.CURRENT_PROGRAM)!==program,'恢复后仍在使用旧着色器');
+
+  const clean = image.src, proto = CanvasRenderingContext2D.prototype, originalRead = proto.getImageData;
+  let failedSamples=0;
+  try {
+    proto.getImageData=function(...args) {
+      if (this.canvas.width!==4) return originalRead.apply(this,args);
+      failedSamples++;
+      throw new DOMException('测试封面不能读取像素','SecurityError');
+    };
+    image.src=colored.toDataURL();
+    await image.decode();
+    await until(()=>canvas.hidden && !page.hasAttribute('data-hl-painted'),'不可读封面沿用了上一首的色场');
+    image.dispatchEvent(new Event('load'));
+    check(failedSamples===1 && !readings.listening,'同一张不可读封面重复取色');
+  } finally {proto.getImageData=originalRead;}
+  image.src=clean;
+  await image.decode();
+  await until(()=>!canvas.hidden && page.hasAttribute('data-hl-painted'),'下一张可读封面未恢复');
+  const originalDraw=gl.drawArrays.bind(gl);
+  let draws=0;
+  gl.drawArrays=(...args)=>{draws++;originalDraw(...args);};
+  const start=performance.now();
+  while(performance.now()-start<650) await paint();
+  check(draws <= (reduced ? 1 : Math.ceil((performance.now()-start)*.03)+1),'稳态背景超出 30 帧预算');
+  if(!reduced) check(draws>0,'稳态背景停止流动');
+  delete gl.drawArrays;
+  output.textContent=JSON.stringify({...stats,steadyDraws:draws,contextRestored:true,coverRecovered:true});
   layout.removeAttribute('data-hl-layout');
   await paint();
   check(!readings.listening, '移除画布时未归还音频');

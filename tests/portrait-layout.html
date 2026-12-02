@@ -1,8 +1,8 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页、歌词渲染器及播放页样式。
-  [OUTPUT]: 检查手机宽度下的布局和各个控件的实际命中。
-  [POS]: 在两个独立视口内渲染歌曲页并往返原版布局。
+  [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。
+  [POS]: 在四种独立视口内渲染歌曲页并往返原版布局。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
 <html lang="zh-CN">
@@ -10,6 +10,7 @@
 <title>窄窗歌词布局回归</title>
 <pre id="result">正在测量窄窗控件…</pre>
 <script type="module">
+import { createHostAdapter } from '../src/host.mjs';
 import { installPlayback } from '../src/playback.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
 import { installLyricMotion } from '../src/lyric-motion.mjs';
@@ -63,8 +64,8 @@ async function verify(width, height) {
     const store = {getState:()=>state,subscribe:()=>()=>{},dispatch(){}};
     query('.middle').__reactFiberTest = list.__reactFiberTest = {memoizedProps:{store}};
     const location = {protocol:'orpheus:'};
-    win.Function('location','localStorage','rules','('+installPlayback.toString()+')(rules)')(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
-    win.Function('location','('+installLyricMotion.toString()+')()')(location);
+    win.Function('location','localStorage','rules','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(rules)')(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
+    win.Function('location','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')()')(location);
     await paint(); await paint();
     const rect = s => query(s).getBoundingClientRect();
     const inside = r => r.width>0 && r.height>0 && r.left>=-.5 && r.right<=width+.5 && r.top>=-.5 && r.bottom<=height+.5;
@@ -97,9 +98,9 @@ async function verify(width, height) {
 
 const result=document.querySelector('#result');
 try {
-  for (const [width,height] of [[360,760],[390,844]]) await verify(width,height);
+  for (const [width,height] of [[360,760],[390,844],[800,900],[1000,800]]) await verify(width,height);
   result.dataset.status='passed';
-  result.textContent='通过：360×760 和 390×844 的歌词排版、控件和原版切换';
+  result.textContent='通过 360×760、390×844、800×900 和 1000×800 的纵向布局与原版切换';
 } catch (e) {result.dataset.status='failed';result.textContent=e.message;}
 </script>
 </html>

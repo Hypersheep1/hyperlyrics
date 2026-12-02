@@ -1,12 +1,13 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
- * [OUTPUT]: 启动网易云时设置原生窗框圆角。向页面加载字体、缩放护栏与播放页，向监听器报告已接管的 PID。
+ * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。向监听器报告已接管的 PID。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。
  *           先装入播放控件和歌词，再启用依赖播放时钟的背景。
  * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHostAdapter } from './host.mjs';
 import { createWordEmphasis } from './word-emphasis.mjs';
 import { installLyricMotion } from './lyric-motion.mjs';
 import { installBackdrop } from './backdrop.mjs';
@@ -24,6 +25,8 @@ const run = promisify(execFile);
 const address = '127.0.0.1';
 const app = '/Applications/NetEaseMusic.app';
 const bundleId = 'com.netease.163music';
+const testedHosts = new Set(['3.1.12']);
+const report = message => console.error(new Date().toISOString(),message);
 
 async function officialPID(quitPID = 0) {
   const script = `
@@ -160,9 +163,11 @@ function applyTypography() {
   function updateSheet(sheet) {
     try {
       const rules = sheet.cssRules;
-      if (!rules || seenSheets.get(sheet) === rules.length) return;
+      if (!rules) return;
+      const last = rules[rules.length-1], seen = seenSheets.get(sheet);
+      if (seen && seen.count === rules.length && seen.last === last && seen.text === last?.cssText) return;
       updateRules(rules);
-      seenSheets.set(sheet, rules.length);
+      seenSheets.set(sheet, {count:rules.length,last,text:last?.cssText});
     } catch (error) {
       if (error.name !== 'SecurityError') throw error;
     }
@@ -202,17 +207,40 @@ function applyTypography() {
   return window.__neteaseTypography;
 }
 
+function installModules(modules) {
+  if (location.protocol !== 'orpheus:') return;
+  const failures = window.__hlFailures ||= [];
+  for (const [name,install] of modules) {
+    function start() {
+      try { install(); }
+      catch (error) {
+        const message = name + ': ' + String(error).slice(0,500);
+        if (!failures.includes(message)) {
+          failures.push(message);
+          window.hlModuleFailed?.(message);
+        }
+      }
+    }
+    if (name === 'resize-guard' || document.body) start();
+    else document.addEventListener('DOMContentLoaded',start,{once:true});
+  }
+}
+export function documentSource(css) {
+  const modules = [
+    ['resize-guard',installResizeGuard,''],
+    ['typography',applyTypography,''],
+    ['playback',installPlayback,JSON.stringify(css)+',host'],
+    ['lyric-motion',installLyricMotion,createWordEmphasis+',host'],
+    ['backdrop',installBackdrop,createBeatTap+',host'],
+  ].map(([name,install,args]) => '['+JSON.stringify(name)+',()=>('+install+')('+args+')]');
+  return '(()=>{const host=('+createHostAdapter+')();('+installModules+')(['+modules.join(',')+']);})()';
+}
 async function pageSource() {
   const renderer = fileURLToPath(new URL('../MacOS/render-symbols', import.meta.url));
-  const {stdout} = await run(renderer, []);
-  const css = playbackStyle(JSON.parse(stdout));
-  return [
-    '(' + applyTypography.toString() + ')()',
-    '(' + installResizeGuard.toString() + ')()',
-    '(' + installPlayback.toString() + ')(' + JSON.stringify(css) + ')',
-    '(' + installLyricMotion.toString() + ')(' + createWordEmphasis.toString() + ')',
-    '(' + installBackdrop.toString() + ')(' + createBeatTap.toString() + ')',
-  ].join(';');
+  let icons = {miniIcon:'',transport:'',speakers:''};
+  try { icons = JSON.parse((await run(renderer, [])).stdout); }
+  catch (error) { report('render-symbols: '+error.message); }
+  return documentSource(playbackStyle(icons));
 }
 
 async function attach(url, source) {
@@ -226,7 +254,10 @@ async function attach(url, source) {
       socket.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('无法连接 DevTools')); }, { once: true });
     });
     socket.addEventListener('message', event => {
-      const { id, result, error } = JSON.parse(event.data);
+      const { id, result, error, method, params } = JSON.parse(event.data);
+      if (method === 'Runtime.bindingCalled' && params.name === 'hlModuleFailed') {
+        report(String(params.payload).replace(/[\r\n]/g,' ').slice(0,540));
+      }
       const finish = pending.get(id);
       if (finish) finish(result, error);
     });
@@ -248,9 +279,11 @@ async function attach(url, source) {
     }
     // CEF 只在 Page 域启用后执行新文档脚本。缺少此步时，页面重载会丢失定制界面。
     await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Runtime.addBinding',{name:'hlModuleFailed'});
     await send('Page.addScriptToEvaluateOnNewDocument', { source });
     const evaluation = await send('Runtime.evaluate', { expression: source, returnByValue: true });
-    if (evaluation.exceptionDetails) throw new Error('网页未能应用字体');
+    if (evaluation.exceptionDetails) throw new Error('页面脚本无法解析：'+(evaluation.exceptionDetails.exception?.description || evaluation.exceptionDetails.text));
     return socket;
   } catch (error) {
     socket.close();
@@ -269,6 +302,9 @@ async function main() {
   if (!player) return;
   const { pid, port } = player;
   if (watchPID) process.stdout.write('WATCHED_PID ' + pid + '\n');
+  const version = await run('/usr/bin/plutil',['-extract','CFBundleShortVersionString','raw','-o','-',app+'/Contents/Info.plist'])
+    .then(r=>r.stdout.trim(),()=>'未知');
+  if (!testedHosts.has(version)) report('网易云音乐 '+version+' 尚未实测，继续加载定制界面。');
   if (localPort(await playerArguments(pid) || '') !== port) throw new Error('官方主进程未接收本机端口参数。');
   const endpoint = 'http://' + address + ':' + port;
   const allowedHost = new URL(endpoint).host;
@@ -277,7 +313,7 @@ async function main() {
   const sessions = new Map();
   const startupDeadline = Date.now() + 20000;
   let verified = false;
-  let attached = false;
+  let attached = false, attachError;
   try {
     while (alive(pid) && (!watchPID || (parent > 1 && process.ppid === parent))) {
       try {
@@ -296,8 +332,8 @@ async function main() {
             sessions.set(target.id, socket);
             glass.connect(socket);
             attached = true;
-          } catch {
-            // 页面切换时旧目标会关闭。下一轮连接新目标。
+          } catch (error) {
+            attachError = error.message;
           }
         }
         const active = new Set(targets.map(target => target.id));
@@ -311,7 +347,7 @@ async function main() {
       }
 
       if (!attached && Date.now() > startupDeadline) {
-        throw new Error('网易云音乐已打开，但未能连接它的网页界面。');
+        throw new Error('网易云音乐已打开，但未能连接它的网页界面。'+(attachError || ''));
       }
       await delay(1000);
     }
@@ -321,9 +357,7 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try { await main(); }
+  catch (error) { report(error.message); process.exitCode = 1; }
 }

@@ -1,13 +1,15 @@
 /**
- * [INPUT]: 网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
+ * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
  * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
- * [POS]: 播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
+ * [POS]: 播放页按帧绘制，离开后每半秒探测一次。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-export function installLyricMotion(createWordEmphasis) {
+import { createHostAdapter } from './host.mjs';
+
+export function installLyricMotion(createWordEmphasis, host = createHostAdapter()) {
   if (location.protocol !== 'orpheus:' || document.getElementById('hl-motion-style')) return;
   if (!document.body) {
-    document.addEventListener('DOMContentLoaded', ()=>installLyricMotion(createWordEmphasis), {once:true});
+    document.addEventListener('DOMContentLoaded', ()=>installLyricMotion(createWordEmphasis, host), {once:true});
     return;
   }
   const sheet = document.createElement('style');
@@ -90,8 +92,7 @@ export function installLyricMotion(createWordEmphasis) {
   document.head.append(sheet);
   const normalize = s => s.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu,'');
   const creditLabel=/^\s*(?:作[词詞曲]|[词詞]曲|[编編][曲词詞]|制作人?|制作团队|制作统筹|混音(?:工程师)?|母带(?:工程师)?|录音(?:工程师)?|监制|出品人|演唱|人声|vocal(?:s)?|lyrics(?:\s+by)?|written\s+by|compos(?:er|ed\s+by)|produc(?:er|ed\s+by)|arrang(?:er|ed\s+by)|mixed\s+by|mastered\s+by)\s*[:：]/i;
-  const creditText=new Set();
-  const timedLines=new Map();
+  let creditText=new Set(), timedLines=new Map();
   let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, bridging = false;
   let row, overlay, paintWords, lastCheck = -Infinity, pendingSeek;
   function timedLine(key,at) {
@@ -125,33 +126,13 @@ export function installLyricMotion(createWordEmphasis) {
     creditText.clear();
     dirty=true;
     if (!/^\d+$/.test(id)) return;
-    controller = new AbortController();
+    const request = controller = new AbortController();
     try {
       const response = await fetch('https://music.163.com/api/song/lyric/v1?id='+id+'&yv=-1&lv=-1',
-        {credentials:'omit',signal:controller.signal});
+        {credentials:'omit',signal:request.signal});
       const data = await response.json();
-      if (id !== track) return;
-      for(const source of [data.yrc?.lyric,data.lrc?.lyric]) {
-        for(const record of (source||'').split('\n')) {
-          if(record[0]!=='{') continue;
-          try {
-            const segments=JSON.parse(record).c;
-            if(!Array.isArray(segments)) continue;
-            const key=normalize(segments.map(segment=>segment.tx||'').join(''));
-            if(key) creditText.add(key);
-          } catch { /* 忽略未完成的署名记录。 */ }
-        }
-      }
-      for (const line of (data.yrc?.lyric || '').split('\n')) {
-        const start = /^\[(\d+),\d+\]/.exec(line);
-        if (!start) continue;
-        const parts = [...line.matchAll(/\((\d+),(\d+),\d+\)([\s\S]*?)(?=\(\d+,\d+,\d+\)|$)/g)]
-          .map(m=>({at:Number(m[1]),duration:Number(m[2]),text:m[3]}));
-        if(!parts.length) continue;
-        const key=normalize(parts.map(part=>part.text).join(''));
-        if(!timedLines.has(key)) timedLines.set(key,[]);
-        timedLines.get(key).push({start:Number(start[1]),parts});
-      }
+      if (controller !== request || request.signal.aborted) return;
+      ({lines:timedLines,credits:creditText}=host.lyricTimings(data,normalize));
       row=null;
       dirty=true;
     } catch { /* 无逐词数据时沿用行级高亮。 */ }
@@ -164,8 +145,7 @@ export function installLyricMotion(createWordEmphasis) {
     // 同一首歌内沿用上次读数并按流逝时间外推，避免选中行跳回首行。换歌时由 changeTrack 清空。
     bridging = Number.isFinite(clock);
     if (!node) return;
-    const key = Object.keys(node).find(k=>k.startsWith('__reactInternal')||k.startsWith('__reactFiber'));
-    for(let f=node[key];f;f=f.return) {
+    for(let f=host.fiber(node);f;f=f.return) {
       const p=f.memoizedProps;
       const candidate=p?.store || p?.value?.store;
       if(candidate?.getState) store ||= candidate;
@@ -184,15 +164,7 @@ export function installLyricMotion(createWordEmphasis) {
         }
       }
     }
-    if(!store?.dispatch) store=footerStore(footer) || store;
-  }
-  function footerStore(footer) {
-    if(!footer) return;
-    const key=Object.keys(footer).find(k=>k.startsWith('__reactInternal') || k.startsWith('__reactFiber'));
-    for(let f=footer[key];f;f=f.return) {
-      const candidate=f.memoizedProps?.store || f.memoizedProps?.value?.store;
-      if(candidate?.dispatch && candidate.getState) return candidate;
-    }
+    if(!store?.dispatch) store=host.storeOf(footer) || store;
   }
   function attachWords(active) {
     const paragraph=active?.querySelector('p');
@@ -236,7 +208,7 @@ export function installLyricMotion(createWordEmphasis) {
     if(active?.firstElementChild && createWordEmphasis) paintWords=attachWords(active) || createWordEmphasis(active.firstElementChild,[],Number(active.dataset.time)*1000);
   }
   let stage, strip, returning, sourceList, entries=[], timeline=[], index=-2, width=0, height=0, dirty=true, observer, manualUntil=0, offset=0, anchor=0;
-  let visible=new Set(), geometryDirty=false, resizeObserver, resizeTimer,wrapWidth=0,wrapHeight=0,wrapMode;
+  let visible=new Set(), geometryDirty=false, resizeObserver, resizeTimer, pendingSize, wrapWidth=0,wrapHeight=0,wrapMode;
   const reducedMotion=matchMedia('(prefers-reduced-motion:reduce)');
   const seekMotions=new Map();
   const seekDuration=720;
@@ -365,6 +337,7 @@ export function installLyricMotion(createWordEmphasis) {
     observer?.disconnect();
     resizeObserver?.disconnect();
     clearTimeout(resizeTimer);
+    pendingSize=null;
     stopSeekMotion();
     cancelReturn();
     stage?.remove();
@@ -385,7 +358,7 @@ export function installLyricMotion(createWordEmphasis) {
     const next=entries.findIndex(item=>item.button===button);
     const entry=entries[next];
     if(!entry) return;
-    store=footerStore(button.closest('[data-hl-player]')?.querySelector('.page-footer .middle')) || store;
+    store=host.storeOf(button.closest('[data-hl-player]')?.querySelector('.page-footer .middle')) || store;
     if(!store?.dispatch) return;
     const state=store.getState().playing;
     const seconds=entry.time/1000;
@@ -401,8 +374,8 @@ export function installLyricMotion(createWordEmphasis) {
       loading:Boolean(state.restoreResource || state.isLoadingFirst)};
     rail?.addEventListener('pointerdown',releaseSeek,true);
     rail?.addEventListener('input',releaseSeek,true);
-    store.dispatch({type:'playing/setPlayingPosition',payload:{duration:seconds-start}});
-    if(state.playingState!==2) store.dispatch({type:'playing/resume',payload:{triggerScene:'unknown'}});
+    store.dispatch({type:host.seek,payload:{duration:seconds-start}});
+    if(state.playingState!==2) store.dispatch({type:host.resume,payload:{triggerScene:'unknown'}});
     const duration=Number(range?.max)||Number(state.resourceDuration);
     if(rail && duration>0) rail.style.setProperty('--hl-seek-progress',Math.min(100,100*seconds/duration)+'%');
     updateTimes(seconds,duration);
@@ -426,7 +399,7 @@ export function installLyricMotion(createWordEmphasis) {
     return lo;
   }
   function stageRow(layout,time,now) {
-    const list=layout?.querySelector('.area.lyric-mode ul.lyric');
+    const list=layout?.querySelector(host.list);
     if(list!==sourceList || (list && !stage?.isConnected)) {
       resetStage();
       if(!list) return;
@@ -441,9 +414,12 @@ export function installLyricMotion(createWordEmphasis) {
       resizeObserver=new ResizeObserver(([size])=>{
         const w=Math.round(size.contentRect.width),h=Math.round(size.contentRect.height);
         // 播放页收起后舞台为 0×0。跳过这次排版，展开时尺寸未变，歌词原位出现。
-        if(!w || !h) {hidden=true;return;}
+        if(!w || !h) {hidden=true;pendingSize=null;return;}
         if(hidden) {inkRevision++;hidden=false;}
-        if(stage && index!==-2 && (width!==w || height!==h)) show(index,{currentWidth:w,currentHeight:h});
+        if(stage && index!==-2 && (pendingSize || width!==w || height!==h)) {
+          pendingSize={currentWidth:w,currentHeight:h,observed:true};
+          settleSize();
+        }
       });
       resizeObserver.observe(stage);
       let pressedButton;
@@ -571,7 +547,11 @@ export function installLyricMotion(createWordEmphasis) {
     }
     return entries[next]?.button;
   }
-  function show(next,{settled=false,snap=false,currentWidth=stage.clientWidth,currentHeight=stage.clientHeight,seekFrom,startTime}={}) {
+  function settleSize() {
+    clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(()=>{pendingSize=null;if(stage) show(index,{settled:true});},host.resizeDelay);
+  }
+  function show(next,{settled=false,snap=false,observed=false,currentWidth=stage.clientWidth,currentHeight=stage.clientHeight,seekFrom,startTime}={}) {
     const old=index;
     index=next;
     const resizing=width!==currentWidth || height!==currentHeight;
@@ -583,8 +563,7 @@ export function installLyricMotion(createWordEmphasis) {
     const interrupted=seekMotions.size>0;
     if(interrupted && (seekFrom || resizing || settled || manualUntil || old!==next)) stopSeekMotion();
     if(resizing && old!==-2 && !settled) {
-      clearTimeout(resizeTimer);
-      resizeTimer=setTimeout(()=>{if(stage) show(index,{settled:true});},110);
+      if(!observed) settleSize();
       // 拖动期间复用最近一次文字换行。跨布局或列宽发生可见变化时重新断行。
       const mode=layout?.dataset.hlLayout;
       if(wasResizing && !geometryDirty && !manualUntil && old===next && mode===wrapMode &&
@@ -723,11 +702,11 @@ export function installLyricMotion(createWordEmphasis) {
     request.loading=false;
     request.issued=now;
     if(actual<target-80 || actual>target+advance+150) {
-      store.dispatch({type:'playing/setPlayingPosition',payload:{duration:target/1000}});
+      store.dispatch({type:host.seek,payload:{duration:target/1000}});
     }
     return true;
   }
-  function positionAt(now,state) {
+  function mediaPosition(now,state) {
     const running=state?.playingState===2;
     const advance=running?Math.max(0,Math.min(now-sample,bridging?Infinity:1000))*(state.playingSpeed||1):0;
     let position=clock+advance+(state?.freeTrialInfo?.start||0)*1000;
@@ -735,21 +714,19 @@ export function installLyricMotion(createWordEmphasis) {
     if(Number.isFinite(slider) && (!Number.isFinite(position)||Math.abs(position-slider)>(running?1250:180))) {
       position=running && range.__hlPlayhead ? range.__hlPlayhead(state.resourceTrackId)*1000 : slider;
     }
-    if(pendingSeek && (!state || pendingSeek.trackId!==state.resourceTrackId)) releaseSeek();
-    if(pendingSeek) {
-      const request=pendingSeek;
-      if(waitForAudio(request,state,now)) return request.time;
-      if(!pendingSeek) return position;
-      const {time,issued}=request;
-      const elapsed=now-issued;
-      // 定位期间旧进度仍会送达。保留选中的行，直到播放器走过该行起点。
-      if(elapsed<2000) {
-        const max=time+Math.max(0,elapsed)*(state?.playingSpeed||1)+200;
-        if(!(position>=time && position<=max)) return time;
-      }
-      releaseSeek();
-    }
     return position;
+  }
+  function positionAt(now,state) {
+    return pendingSeek && state && pendingSeek.trackId===state.resourceTrackId ? pendingSeek.time : mediaPosition(now,state);
+  }
+  function settleSeek(now,state) {
+    const request=pendingSeek;
+    if(!request) return;
+    if(!state || request.trackId!==state.resourceTrackId) {releaseSeek();return;}
+    if(waitForAudio(request,state,now) || !pendingSeek) return;
+    const elapsed=now-request.issued, position=mediaPosition(now,state);
+    const max=request.time+Math.max(0,elapsed)*(state.playingSpeed||1)+200;
+    if(elapsed>=2000 || (position>=request.time && position<=max)) releaseSeek();
   }
   // 背景复用同一份播放时钟。逐行歌词及播放列表也可从页脚取得 store 与 range。
   window.__hlBeatClock = now => {
@@ -763,32 +740,50 @@ export function installLyricMotion(createWordEmphasis) {
       playing:playing.playingState === 2 && !playing.isLoadingFirst && !playing.restoreResource,
       feature:snapshot.playingList?.resourcedownBeat?.[id] };
   };
+  let layout, idleTimer, shown=true;
+  const viewport=new ResizeObserver(([entry])=>{
+    if(entry.target!==layout) return;
+    shown=entry.contentRect.width>0 && entry.contentRect.height>0;
+    if(shown && idleTimer) wake();
+  });
+  function wake() {
+    clearTimeout(idleTimer);idleTimer=0;
+    requestAnimationFrame(frame);
+  }
+  new MutationObserver(()=>{if(idleTimer) wake();}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-hl-layout']});
   function frame(now) {
-    const browseExpired=lastCheck<manualUntil && now>=manualUntil;
-    if (now-lastCheck>=32 || browseExpired) {
+    if(pendingSize && stage) {const size=pendingSize;pendingSize=null;show(index,size);}
+    const inspect=now-lastCheck>=32 || (lastCheck<manualUntil && now>=manualUntil);
+    if(inspect) {
       lastCheck=now;
       const layouts=document.querySelectorAll('[data-hl-layout]');
-      const layout=layouts.length<2?layouts[0]:Array.from(layouts).reverse().find(el=>el.clientWidth && el.clientHeight);
-      const panel=layout?.querySelector('[class^="ScrollableLyricDisplayContainer_"]') ||
-        layout?.querySelector('.area.lyric-mode ul.lyric');
-      const footer=layout?.closest('[class^="VinylPageContainer_"]')?.querySelector('.page-footer');
+      const next=layouts.length<2?layouts[0]:Array.from(layouts).reverse().find(el=>el.clientWidth && el.clientHeight);
+      if(next!==layout) {
+        viewport.disconnect();
+        layout=next;shown=true;
+        if(layout) viewport.observe(layout);
+      }
+      if(layout && !shown) {idleTimer=setTimeout(wake,500);return;}
+      const panel=layout?.querySelector(host.panel) || layout?.querySelector(host.list);
+      const footer=layout?.closest(host.page)?.querySelector('.page-footer');
       const source=panel || footer?.querySelector('.middle');
       if(source!==clockNode || (source && (!store || (panel && !subscription)) && now-lastConnect>=1000)) {
         lastConnect=now;
         connect(source,footer?.querySelector('.middle'));
       }
-      const playing=store?.getState?.().playing;
-      const id=String(playing?.resourceTrackId||'');
-      if (id!==track) changeTrack(id);
-      range=footer?.querySelector('.slider-vinyl:not([data-hl-ghost]) input[type="range"]');
-      const position=positionAt(now,playing);
-      updateTimes(position/1000,playing?.resourceDuration);
-      setActiveRow(stageRow(layout,position,now));
+      range=footer?.querySelector(host.rail+' input[type="range"]');
+    }
+    const playing=store?.getState?.().playing;
+    if(inspect && String(playing?.resourceTrackId||'')!==track) changeTrack(String(playing?.resourceTrackId||''));
+    settleSeek(now,playing);
+    const time=positionAt(now,playing);
+    if(inspect) {
+      updateTimes(time/1000,playing?.resourceDuration);
+      setActiveRow(stageRow(layout,time,now));
       layout?.toggleAttribute('data-hl-playing',playing?.playingState===2);
     }
+    if(!layout) {idleTimer=setTimeout(wake,500);return;}
     advanceReturn(now);
-    const state=store?.getState?.().playing;
-    const time=positionAt(now,state);
     if(Number.isFinite(time) && paintWords) {
       const frozen=stage?.hasAttribute('data-live-resize');
       paintWords(time,frozen?wrapWidth:width,frozen?wrapHeight:height,inkRevision);

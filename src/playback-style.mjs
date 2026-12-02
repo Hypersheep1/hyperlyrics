@@ -1,7 +1,7 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
  * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。
- * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。窄窗分隔封面、标签和底部控件。
+ * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function playbackStyle({ miniIcon, transport, speakers }) {
@@ -175,7 +175,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       top:var(--hl-volume-top,min(calc(100% + 2.4vh),calc(100vh - var(--hl-footer-top) - 16px)));
       transform:translateY(-50%);height:28px;color:rgba(255,255,255,.72);-webkit-app-region:no-drag;}
     [class^="VinylPageContainer_"][data-hl-player="portrait"] .page-footer > .hl-volume {
-      top:calc(94vh - var(--hl-footer-top));}
+      top:calc(min(94vh,100vh - var(--hl-view-bottom) - var(--hl-view-size) - 20px) - var(--hl-footer-top));}
     .hl-volume button {appearance:none;display:grid;place-items:center;width:28px;height:28px;
       color:inherit;background:transparent;border:0;padding:0;cursor:pointer;}
     .hl-volume button::after {content:"";background:currentColor;width:16px;height:16px;
@@ -292,15 +292,11 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab.active {background:transparent;color:#494949;}
     [data-hl-layout] .tab-group > .tab:focus-visible {outline:2px solid white;outline-offset:-2px;}
     @media(max-width:680px) {[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab {padding:0 8px;}}
-    /* 窄窗的封面、标签和歌词各占一行。音量条给右下视图键留出点击空间。 */
-    @media(max-width:480px) {
-      [data-hl-layout="portrait"] [class^="TrackDisplayContainer_"] > .tab-group {top:0;}
-      [data-hl-player="portrait"] .page-footer {pointer-events:none;}
-      [data-hl-player="portrait"] .page-footer :is(button,.slider-vinyl,.hl-volume) {pointer-events:auto;}
-      [data-hl-layout="portrait"] .hl-actions section {top:calc(100% + 6px);bottom:auto;}
-      [class^="VinylPageContainer_"][data-hl-player="portrait"] .page-footer > .hl-volume {
-        top:calc(min(94vh,100vh - var(--hl-view-bottom) - var(--hl-view-size) - 20px) - var(--hl-footer-top));}
-    }
+    /* 纵向窗口的标签位于封面下方。菜单从歌名右侧向下展开。 */
+    [data-hl-layout="portrait"] [class^="TrackDisplayContainer_"] > .tab-group {top:0;}
+    [data-hl-layout="portrait"] .hl-actions section {top:calc(100% + 6px);bottom:auto;}
+    [data-hl-player="portrait"] .page-footer {pointer-events:none;}
+    [data-hl-player="portrait"] .page-footer :is(button,.slider-vinyl,.hl-volume) {pointer-events:auto;}
     @media(prefers-reduced-motion:reduce) {
       [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group,
       [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::after {transition:none;}}

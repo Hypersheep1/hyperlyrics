@@ -1,10 +1,16 @@
 #!/bin/zsh
-# [INPUT]: src/ 提供启动器源码与播放页样式，macOS 开发工具提供两个架构的编译器与签名工具。
-# [OUTPUT]: dist/ 中生成含一键部署、卸载命令和使用说明的通用 ZIP 及校验文件。
+# [INPUT]: src/ 提供播放页和启动器。Node 运行语法和单元检查。macOS 开发工具编译并签名。
+# [OUTPUT]: dist/ 中生成含许可证、安装和卸载命令的通用 ZIP 及校验文件。
 # [POS]: 在仓库内独立构建发布包，并复核解压后的签名。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
 cd "${0:A:h}"
+if command -v node >/dev/null && node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)"; then
+  for module in src/*.mjs; do node --check "$module"; done
+  node --test tests/*.test.mjs
+else
+  print -u2 '未找到 Node.js 22 或更新版本，跳过语法检查和单元测试。'
+fi
 release_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' src/Info.plist)
 min_macos=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' src/Info.plist)
 archive="HyperLyrics-${release_version}-macOS-universal.zip"
@@ -15,14 +21,17 @@ contents="$work/package/HyperLyrics.app/Contents"
 /bin/mkdir -p "$contents/MacOS" "$contents/Resources" "$work/unpacked"
 /usr/bin/install -m 644 src/Info.plist "$contents/Info.plist"
 /usr/bin/install -m 755 src/launch "$contents/MacOS/launch"
-/usr/bin/install -m 644 src/{apply-fonts,playback,playback-style,lyric-motion,word-emphasis,backdrop,beat-tap,glass-bridge,resize-guard}.mjs "$contents/Resources/"
-/usr/bin/install -m 644 README.md playback-preview.png "$work/package/"
+/usr/bin/install -m 644 src/*.mjs "$contents/Resources/"
+/usr/bin/install -m 644 README.md LICENSE playback-preview.png "$work/package/"
 /usr/bin/install -m 755 一键部署.command 一键卸载.command "$work/package/"
 
 for helper in watch-player single-dock render-symbols glass-controls; do
+  /bin/cp "src/${helper}.swift" "$work/main.swift"
+  sources=("$work/main.swift")
+  if [[ "$helper" == watch-player || "$helper" == single-dock ]]; then sources+=(src/node-runtime.swift); fi
   for arch in arm64 x86_64; do
     /usr/bin/xcrun swiftc -O -swift-version 5 -target "${arch}-apple-macosx${min_macos}" \
-      -module-cache-path "$work/modules" "src/${helper}.swift" -o "$work/${helper}-${arch}"
+      -module-cache-path "$work/modules" "${sources[@]}" -o "$work/${helper}-${arch}"
   done
   /usr/bin/lipo -create "$work/${helper}-arm64" "$work/${helper}-x86_64" -output "$contents/MacOS/$helper"
   /usr/bin/codesign --force --sign - "$contents/MacOS/$helper"

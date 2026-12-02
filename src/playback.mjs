@@ -1,16 +1,18 @@
 /**
- * [INPUT]: playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
- * [OUTPUT]: 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
+ * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
+ * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-export function installPlayback(css) {
+import { createHostAdapter } from './host.mjs';
+
+export function installPlayback(css, host = createHostAdapter()) {
   if (location.protocol !== 'orpheus:') return;
   if (!document.head || !document.body) {
-    document.addEventListener('DOMContentLoaded', () => installPlayback(css), { once: true });
+    document.addEventListener('DOMContentLoaded', () => installPlayback(css, host), { once: true });
     return;
   }
   const controlsVersion = '4';
@@ -19,7 +21,7 @@ export function installPlayback(css) {
     if (existingStyle.dataset.controlsVersion === controlsVersion && existingStyle.textContent !== css) existingStyle.textContent = css;
     return;
   }
-  const layoutSelector = '[class^="VinylPageLayoutContainer_"]';
+  const layoutSelector = host.layout;
   const style = document.createElement('style');
   style.id = 'hl-playback-style';
   style.dataset.controlsVersion = controlsVersion;
@@ -91,11 +93,11 @@ export function installPlayback(css) {
     const mode = preferred === 'auto' ? (wideWindow.matches ? 'wide' : 'portrait') : preferred;
     if (layout.dataset.hlLayout !== mode) layout.dataset.hlLayout = mode;
     if (page && page.dataset.hlPlayer!==mode) page.dataset.hlPlayer=mode;
-    const image = layout.querySelector('[data-testid="tid_vinylcover_cover"] img');
+    const image = layout.querySelector(host.cover);
     const url = image?.currentSrc || image?.src;
     if(layout.dataset.hlLayout==='portrait' && state.turn?.id==='hl-cover-playback') state.turn.cancel();
     if (!url) return;
-    const bar=layout.closest('[class^="VinylPageContainer_"]')?.querySelector('.page-footer #page_pc_mini_bar');
+    const bar=layout.closest(host.page)?.querySelector('.page-footer #page_pc_mini_bar');
     let track;
     try { track=JSON.parse(bar?.getAttribute('data-log')||'{}').params?.s_cid; } catch {}
     loadArtwork(state,image,url);
@@ -144,9 +146,9 @@ export function installPlayback(css) {
     }
     function set(percent) {
       display(percent);
-      store.dispatch({type:'playing/setVolume',payload:{volume:percent/100}});
+      store.dispatch({type:host.volume,payload:{volume:percent/100}});
     }
-    mute.onclick=()=>store.dispatch({type:'playing/switchMute'});
+    mute.onclick=()=>store.dispatch({type:host.mute});
     maximum.onclick=()=>set(100);
     slider.oninput=()=>set(slider.valueAsNumber);
     slider.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)) e.stopPropagation();};
@@ -165,7 +167,7 @@ export function installPlayback(css) {
   }
   function followSongPage(layout,footer) {
     const pane=layout.parentElement;
-    const page=footer.closest('[class^="VinylPageContainer_"]');
+    const page=footer.closest(host.page);
     // 网易云的分页层高为一个视口。百分比必须按分页层的高度解释。
     const inViewport=value=>value.replace(/(translateY\([-+.\d]+)%\)/gi,'$1vh)');
     let source,copy,previousScroll=false,lastTab;
@@ -270,7 +272,7 @@ export function installPlayback(css) {
   function keepRail(footer,state) {
     let wrapper,lastRail,copy,progress;
     function check() {
-      const rail=footer.querySelector('.slider-vinyl:not([data-hl-ghost])');
+      const rail=footer.querySelector(host.rail);
       const range=rail?.querySelector('input[type="range"]'),fill=rail?.querySelector('.track');
       if(progress?.range!==range || progress?.fill!==fill) {
         progress?.dispose();
@@ -307,7 +309,7 @@ export function installPlayback(css) {
     button.setAttribute('aria-pressed',String(liked));
   }
   function mountControls(layout,state) {
-    const page=layout.closest('[class^="VinylPageContainer_"]');
+    const page=layout.closest(host.page);
     const middle=page?.querySelector('.page-footer .middle');
     const title=layout.querySelector('[class^="TrackTitleContainer_"]');
     if(title && state.actions?.parentNode!==title) {
@@ -371,9 +373,7 @@ export function installPlayback(css) {
       return;
     }
     state.unsubscribe?.();
-    const fiber=Object.keys(middle).find(k=>k.startsWith('__reactFiber')||k.startsWith('__reactInternal'));
-    let store;
-    for(let f=middle[fiber];f&&!store;f=f.return) store=f.memoizedProps?.store||f.memoizedProps?.value?.store;
+    const store=host.storeOf(middle);
     if(!store?.dispatch) return;
     state.controls=middle;
     state.modeButtons?.forEach(button=>button.remove());
@@ -384,7 +384,7 @@ export function installPlayback(css) {
     shuffle.className='hl-mode';repeat.className='hl-mode hl-repeat';
     shuffle.type=repeat.type='button';
     const current=()=>store.getState().playing.playingMode;
-    function choose(mode){store.dispatch({type:'playing/switchPlayingMode',payload:{playingMode:mode,HeartBeatFlage:false}});}
+    function choose(mode){store.dispatch({type:host.mode,payload:{playingMode:mode,HeartBeatFlage:false}});}
     shuffle.onclick=()=>choose(current()==='playRandom'?'playOrder':'playRandom');
     repeat.onclick=()=>choose(({playCycle:'playOneCycle',playOneCycle:'playOrder'})[current()]||'playCycle');
     let last,lastTips;
@@ -429,8 +429,7 @@ export function installPlayback(css) {
   const shownQueue=sheet=>Boolean(sheet && sheet!==closingSheet && !sheet.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
   const queueOpen=()=>queueRequest?.open ?? shownQueue(queueSheet());
   function closeQueue(sheet) {
-    const key=Object.keys(sheet).find(k=>k.startsWith('__reactFiber')||k.startsWith('__reactInternal'));
-    for(let f=sheet[key];f;f=f.return) {
+    for(let f=host.fiber(sheet);f;f=f.return) {
       const props=f.memoizedProps;
       if(typeof props?.onCancel==='function' && typeof props.onClose==='function') {props.onCancel();return true;}
     }
@@ -468,7 +467,7 @@ export function installPlayback(css) {
   function syncTranslation(state,snapshot) {
     const button=state.views?.translation;
     if(!button) return;
-    const available=Boolean(snapshot?.['async:lyric']?.tlyricLines?.length);
+    const available=Boolean(snapshot?.[host.lyrics]?.tlyricLines?.length);
     const pressed=String(available && snapshot.setting?.lyricMode==='translate');
     if(button.disabled===!available && button.getAttribute('aria-pressed')===pressed) return;
     button.disabled=!available;
@@ -608,7 +607,7 @@ export function installPlayback(css) {
 
   // ============ 系统菜单 ============
   let menuReady=false,openMenu,resizing=false,resizeTimer=0;
-  window.__hlMenuReady=on=>{menuReady=on;};
+  window.__hlMenuReady=on=>{menuReady=on;openMenu=null;};
   function openNativeMenu(details,summary,list) {
     if(!menuReady || typeof window.hlMenuRequest!=='function') return false;
     if(openMenu) return true;
@@ -644,8 +643,8 @@ export function installPlayback(css) {
       translation.onmousedown=event=>event.stopPropagation();
       translation.onclick=()=>{
         const snapshot=state.store?.getState();
-        if(!snapshot?.['async:lyric']?.tlyricLines?.length) return;
-        state.store.dispatch({type:'setting/changeLyricMode',payload:{type:'translate',checked:snapshot.setting.lyricMode!=='translate'}});
+        if(!snapshot?.[host.lyrics]?.tlyricLines?.length) return;
+        state.store.dispatch({type:host.translate,payload:{type:'translate',checked:snapshot.setting.lyricMode!=='translate'}});
       };
       const lyrics=document.createElement('button'),queue=document.createElement('button');
       lyrics.type=queue.type='button';
@@ -681,7 +680,7 @@ export function installPlayback(css) {
   }
   function mount(layout) {
     const tabs = layout.querySelector('[class^="TrackDisplayContainer_"] > .tab-group');
-    const page=layout.closest('[class^="VinylPageContainer_"]');
+    const page=layout.closest(host.page);
     if (!page) return;
     let state = mounts.get(layout);
     if (state && state.page!==page) { unmount(layout,state);state=null; }
@@ -748,7 +747,7 @@ export function installPlayback(css) {
   window.addEventListener('resize',()=>{
     resizing=true;
     clearTimeout(resizeTimer);
-    resizeTimer=setTimeout(()=>{resizing=false;refreshSizes();},150);
+    resizeTimer=setTimeout(()=>{resizing=false;refreshSizes();},host.resizeDelay);
   },true);
   document.addEventListener('load', e => {
     const layout = e.target.closest?.('.vinyl')?.closest(layoutSelector);

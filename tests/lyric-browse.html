@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 从 src/lyric-motion.mjs 加载播放页使用的歌词渲染器。
-  [OUTPUT]: 浏览器逐帧检查停滚时间、可见行连续性及自然换行的抬升与回弹。
+  [OUTPUT]: 检查回位、自然换行和无歌词页时的探测频率。
   [POS]: 在独立文档中冻结播放时钟，重放两个方向的滚轮手势与歌曲页的冒泡监听。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -10,6 +10,7 @@
 <title>歌词浏览回位回归</title>
 <pre id="result">正在检查上下滚动及回位…</pre>
 <script type="module">
+import { createHostAdapter } from '../src/host.mjs';
 import { installLyricMotion } from '../src/lyric-motion.mjs';
 
 function check(condition, message) {
@@ -51,7 +52,7 @@ async function browse(distance) {
         if (action.type === 'playing/setPlayingPosition') {range.value = action.payload.duration; seeks++;}
       }
     }}};
-    win.Function('location', '(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
+    win.Function('location', 'const createHostAdapter='+createHostAdapter+';(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
     const paint = () => new Promise(resolve => win.requestAnimationFrame(resolve));
     await paint();
     await paint();
@@ -160,9 +161,42 @@ async function browse(distance) {
   }
 }
 
+async function idlePage() {
+  const frame=document.createElement('iframe');
+  document.body.append(frame);
+  try {
+    const win=frame.contentWindow, doc=win.document, timers=new Map();
+    let now=0, serial=0, calls=0, next;
+    const raf=fn=>{next=fn;};
+    const timeout=(fn,ms)=>{timers.set(++serial,{fn,due:now+ms});return serial;};
+    const install=win.Function('location','createHostAdapter','requestAnimationFrame','setTimeout','clearTimeout','('+installLyricMotion+')()');
+    install({protocol:'orpheus:'},createHostAdapter,raf,timeout,id=>timers.delete(id));
+    for(let tick=0;tick<1200;tick++) {
+      now=tick*1000/120;
+      for(const [id,timer] of timers) if(timer.due<=now) {timers.delete(id);timer.fn();}
+      if(next) {const fn=next;next=null;calls++;fn(now);}
+    }
+    check(calls===20,'无布局时运行了 '+calls+' 帧');
+    const layout=doc.createElement('main');
+    layout.style.cssText='display:none;width:160px;height:80px';
+    doc.body.append(layout);
+    layout.dataset.hlLayout='wide';
+    await Promise.resolve();
+    check(next && !timers.size,'布局出现后没有立即唤醒');
+    now+=50;next(now);
+    const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
+    await paint();await paint();
+    now+=50;const inspect=next;next=null;inspect(now);
+    check(!next && timers.size===1,'保留的 0×0 布局仍在逐帧运行');
+    layout.style.display='block';
+    await paint();await paint();
+    check(next && !timers.size,'收起的歌词页恢复尺寸后未立即唤醒');
+    return '无布局 10 秒探测 '+calls+' 次，收起与展开均通过';
+  } finally {frame.remove();}
+}
 const output = document.querySelector('#result');
 try {
-  const results = [];
+  const results = [await idlePage()];
   for (const sign of [-1, 1]) {
     results.push(...await Promise.all([browse(sign * 320), browse(sign * 2050)]));
   }

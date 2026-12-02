@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 当前用户的 Dock、LaunchAgents、可用的 Node 与本包签名资源。
- * [OUTPUT]: install、verify、uninstall 切换或检查单图标模式。remove 清除当前和 1.0.0 发布版部署并恢复官方 Dock 入口。
+ * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。回滚保留原始错误。remove 清理部署及专用日志。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -25,6 +25,8 @@ let installed = support.appendingPathComponent("HyperLyrics.app", isDirectory: t
 let watcher = installed.appendingPathComponent("Contents/MacOS/watch-player")
 let client = installed.appendingPathComponent("Contents/Resources/apply-fonts.mjs")
 let agent = home.appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
+let logs = home.appendingPathComponent("Library/Logs/HyperLyrics", isDirectory: true)
+let logFile = logs.appendingPathComponent("watch.log")
 let gui = "gui/\(getuid())"
 let job = gui + "/" + label
 let dockDomain = "com.apple.dock" as CFString
@@ -74,16 +76,11 @@ func legacyRelease(_ url: URL) -> Bool {
            info["CFBundleDisplayName"] as? String == "HyperLyrics" && info["CFBundleShortVersionString"] as? String == "1.0.0"
 }
 func makeAgent() throws -> Data {
-    let env = ProcessInfo.processInfo.environment
-    let dirs = (env["PATH"] ?? "").split(separator: ":").map(String.init)
-    let paths = [support.appendingPathComponent("runtime/bin").path, home.appendingPathComponent(".local/bin").path,
-                 "/opt/homebrew/bin", "/usr/local/bin"] + dirs
-    let candidates = [env["HYPERLYRICS_NODE"]].compactMap { $0 } + paths.map { $0 + "/node" }
-    let versionCheck = ["-e", "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)"]
-    guard let node = candidates.first(where: { $0.hasPrefix("/") && fm.isExecutableFile(atPath: $0)
-        && (try? run($0, versionCheck, check: false).0) == 0 }) else { throw Failure("需要 Node.js 22 或更新版本。") }
+    guard let node = NodeRuntime.find(preferred: ProcessInfo.processInfo.environment["HYPERLYRICS_NODE"], support: support)
+    else { throw Failure("需要 Node.js 22 或更新版本。") }
     return try plistData(["Label":label, "ProgramArguments":[watcher.path, node, client.path],
-                          "LimitLoadToSessionType":"Aqua", "RunAtLoad":true, "KeepAlive":true, "ThrottleInterval":10] as Plist)
+                          "StandardOutPath":logFile.path, "StandardErrorPath":logFile.path, "LimitLoadToSessionType":"Aqua",
+                          "RunAtLoad":true, "KeepAlive":["SuccessfulExit":false], "ThrottleInterval":10] as Plist)
 }
 func loaded() throws -> Bool { try run("/bin/launchctl", ["print", job], check: false).0 == 0 }
 func unload() throws { try run("/bin/launchctl", ["bootout", job]) }
@@ -192,6 +189,15 @@ func exchange(_ a: URL, _ b: URL) throws {
         throw Failure("交换后台副本失败：" + String(cString: strerror(errno)))
     }
 }
+struct Rollback {
+    private var failures: [String] = []
+    mutating func attempt(_ step: String, _ undo: () throws -> Void) {
+        do { try undo() } catch { failures.append(step + "：" + String(describing: error)) }
+    }
+    func result(_ original: Error) -> Error {
+        failures.isEmpty ? original : Failure("\(original)\n回滚未完成：\n" + failures.joined(separator: "\n"))
+    }
+}
 func install() throws {
     let originalList = try pins(), originalIndex = try slot(in: originalList)
     let originalPin = originalIndex.flatMap { tileURL(originalList[$0]) }
@@ -201,6 +207,9 @@ func install() throws {
           fm.isExecutableFile(atPath: source.appendingPathComponent("Contents/MacOS/watch-player").path),
           source.path != installed.path else { throw Failure("请从解压后的 HyperLyrics.app 安装，并检查官方网易云是否位于应用程序目录。") }
     let wantedHash = try signature(source), config = try makeAgent()
+    if let type = try fileType(logs), type != .typeDirectory { throw Failure("日志目录类型无效：" + logs.path) }
+    if let type = try fileType(logFile), type != .typeRegular { throw Failure("日志文件类型无效：" + logFile.path) }
+    try fm.createDirectory(at: logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let existed = fm.fileExists(atPath: installed.path)
     if existed && Bundle(url: installed)?.bundleIdentifier != launcherID { throw Failure("后台路径已由其他应用占用。") }
     let update = !existed || (try? signature(installed)) != wantedHash
@@ -227,16 +236,25 @@ func install() throws {
         guard try loaded() else { throw Failure("登录项未启动。") }
         try setPin(official, removeRecentDuplicates: true)
     } catch {
-        if started { try? unload() }
+        var rollback = Rollback()
+        if started { rollback.attempt("停止登录项") { try unload() } }
         if changedApp {
-            if existed { try exchange(stage, installed) } else { try fm.removeItem(at: installed) }
+            rollback.attempt("恢复后台副本 " + stage.path) {
+                if existed {
+                    staged = false
+                    try exchange(stage, installed)
+                    staged = true
+                } else { try fm.removeItem(at: installed) }
+            }
         }
         if changedConfig {
-            if let previous = oldAgent { try previous.write(to: agent, options: .atomic) } else { try fm.removeItem(at: agent) }
+            rollback.attempt("恢复登录项配置") {
+                if let previous = oldAgent { try previous.write(to: agent, options: .atomic) } else { try fm.removeItem(at: agent) }
+            }
         }
-        if stopped { try load() }
-        if let originalPin { try setPin(originalPin) }
-        throw error
+        if stopped { rollback.attempt("重新载入登录项") { try load() } }
+        if let originalPin { rollback.attempt("恢复 Dock") { try setPin(originalPin) } }
+        throw rollback.result(error)
     }
 }
 func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
@@ -244,14 +262,15 @@ func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
     let originalPin = index.flatMap { tileURL(list[$0]) }
     let config = try existingAgent(), active = try loaded()
     guard !active || config != nil else { throw Failure("同名后台任务由其他配置注册。") }
-    try setPin(target, includingLegacy: includingLegacy)
     do {
+        try setPin(target, includingLegacy: includingLegacy)
         if active { try unload() }
         if config != nil { try fm.removeItem(at: agent) }
     } catch {
-        if active, try !loaded() { try load() }
-        if let originalPin { try setPin(originalPin, includingLegacy: includingLegacy) }
-        throw error
+        var rollback = Rollback()
+        if active { rollback.attempt("重新载入登录项") { if try !loaded() { try load() } } }
+        if let originalPin { rollback.attempt("恢复 Dock") { try setPin(originalPin, includingLegacy: includingLegacy) } }
+        throw rollback.result(error)
     }
 }
 func deployedFiles() throws -> [URL] {
@@ -260,7 +279,7 @@ func deployedFiles() throws -> [URL] {
     var files: [URL] = []
     for (url, type) in [(installed, FileAttributeType.typeDirectory), (runtime, .typeDirectory),
                         (bin, .typeDirectory), (bin.appendingPathComponent("node"), .typeRegular),
-                        (runtime.appendingPathComponent("LICENSE"), .typeRegular)] {
+                        (runtime.appendingPathComponent("LICENSE"), .typeRegular), (logs, .typeDirectory), (logFile, .typeRegular)] {
         guard let actual = try fileType(url) else { continue }
         guard actual == type else {
             throw Failure("部署路径的文件类型已改变，已保留：" + url.path)
@@ -315,9 +334,11 @@ func main() throws {
     }
     guard verb == "remove" || source.path != installed.path else { throw Failure("请从解压后的 HyperLyrics.app 运行此命令。") }
     if verb == "verify" {
-        guard try existingAgent() != nil, try loaded(), try signature(installed) == signature(source) else {
+        guard let config = try existingAgent(), try loaded(), try signature(installed) == signature(source) else {
             throw Failure("登录项或后台副本未通过校验。")
         }
+        guard let args = try parse(config)["ProgramArguments"] as? [String], args.count == 3, NodeRuntime.usable(args[1])
+        else { throw Failure("登录项中的 Node.js 路径或版本已失效，请重新运行一键部署。") }
         let dockIndex = try checkPin(official)
         if dockIndex != nil, try recentTiles().contains(where: isPlayerTile) { throw Failure("Dock 最近项目仍有重复的网易云入口。") }
         print(dockIndex.map { "单图标模式已启用，Dock 第 \($0 + 1) 项。" } ?? "单图标模式已启用，网易云未固定在 Dock。")
@@ -338,9 +359,9 @@ func main() throws {
         if verb == "remove" {
             try removeLegacyRelease()
             // rmdir 只清理空目录。保留作为安装锁的顶层目录。
-            for path in ["runtime/bin", "runtime"] {
-                if rmdir(support.appendingPathComponent(path).path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
-                    throw Failure("清理运行环境目录失败：" + String(cString: strerror(errno)))
+            for dir in [support.appendingPathComponent("runtime/bin"), support.appendingPathComponent("runtime"), logs] {
+                if rmdir(dir.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+                    throw Failure("清理目录失败：" + dir.path + " " + String(cString: strerror(errno)))
                 }
             }
         }
