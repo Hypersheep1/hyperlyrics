@@ -3,7 +3,7 @@
 macOS 14+ · AppKit · WebGL · LaunchServices · launchd · Node.js 22+ · Chromium DevTools Protocol
 
 <directory>
-src/ - 启动器、Dock 监听器与播放页。修改运行行为时先读 src/AGENTS.md。
+src/ - 启动器、Dock 监听器与播放页。歌词详情独享可收窄的主窗。修改运行行为时先读 src/AGENTS.md。
 tests/ - 歌词、播放控件与音频节拍回归。运行方式见 tests/AGENTS.md。
 dist/ - 构建脚本生成含部署与卸载命令的通用 ZIP 和 SHA-256 校验文件。Git 忽略此目录。
 </directory>

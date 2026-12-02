@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
- * [OUTPUT]: 启动网易云时设置原生窗框圆角。向页面加载字体、缩放护栏与播放页，向监听器报告已接管的 PID。
+ * [OUTPUT]: 启动网易云时设置原生窗框圆角。向页面加载字体、窗口尺寸策略、缩放护栏与播放页，向监听器报告已接管的 PID。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。
  * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -11,6 +11,7 @@ import { installLyricMotion } from './lyric-motion.mjs';
 import { installBackdrop } from './backdrop.mjs';
 import { createBeatTap } from './beat-tap.mjs';
 import { installPlayback } from './playback.mjs';
+import { installLyricWindow } from './lyric-window.mjs';
 import { playbackStyle } from './playback-style.mjs';
 import { installResizeGuard } from './resize-guard.mjs';
 import { startGlass } from './glass-bridge.mjs';
@@ -208,6 +209,7 @@ async function pageSource() {
   return [
     '(' + applyTypography.toString() + ')()',
     '(' + installResizeGuard.toString() + ')()',
+    '(' + installLyricWindow.toString() + ')()',
     '(' + installPlayback.toString() + ')(' + JSON.stringify(css) + ')',
     '(' + installBackdrop.toString() + ')(' + createBeatTap.toString() + ')',
     '(' + installLyricMotion.toString() + ')(' + createWordEmphasis.toString() + ')',

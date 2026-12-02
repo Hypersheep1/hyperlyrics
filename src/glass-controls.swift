@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 菜单桥经标准输入传入菜单项、网页视口及按钮位置。
- * [OUTPUT]: 弹出 AppKit 系统菜单，按请求序号回报选项或取消。
+ * [OUTPUT]: 弹出 AppKit 系统菜单，按请求序号回报选项或取消。握手及显示器变更时发布主屏顶部坐标。
  * [POS]: 字体进程的子进程。只在打开菜单时查询网易云窗口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -85,5 +85,12 @@ FileHandle.standardInput.readabilityHandler = { handle in
         }
     }
 }
-emit(["ready": true])
+private func publishReady() {
+    var state: [String: Any] = ["ready": true]
+    if let top = NSScreen.screens.first?.frame.maxY { state["primaryScreenTop"] = top }
+    emit(state)
+}
+_ = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                           object: nil, queue: .main) { _ in publishReady() }
+publishReady()
 app.run()

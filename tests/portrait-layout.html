@@ -1,0 +1,105 @@
+<!doctype html>
+<!--
+  [INPUT]: 播放页、歌词渲染器及播放页样式。
+  [OUTPUT]: 检查手机宽度下的布局和各个控件的实际命中。
+  [POS]: 在两个独立视口内渲染歌曲页并往返原版布局。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>窄窗歌词布局回归</title>
+<pre id="result">正在测量窄窗控件…</pre>
+<script type="module">
+import { installPlayback } from '../src/playback.mjs';
+import { playbackStyle } from '../src/playback-style.mjs';
+import { installLyricMotion } from '../src/lyric-motion.mjs';
+
+async function verify(width, height) {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'border:0;display:block';
+  frame.width = width;
+  frame.height = height;
+  document.body.append(frame);
+  try {
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    const query = s => doc.querySelector(s);
+    const paint = () => new Promise(resolve => win.requestAnimationFrame(resolve));
+    const check = (condition, message) => {
+      if (!condition) throw new Error(width+'×'+height+' '+message);
+    };
+    doc.body.innerHTML = `<style>
+      body,ul {margin:0;padding:0}
+      main {position:fixed;inset:0;overflow:hidden}
+      .VinylPageLayoutContainer_test {position:relative}
+      .page-header {position:absolute;inset:0 0 auto;height:72px;z-index:1}
+      .page-header .close {position:absolute;top:3px;left:72px;width:24px;height:24px}
+      .display {display:flex;flex-direction:column;align-items:flex-start;z-index:1}
+      .TrackDisplayContainer_test {flex:1;width:100%}
+      .vinyl-page-bar-wrapper {display:flex}
+      .slider-vinyl {position:relative;width:100%}
+      .slider-vinyl .hotzone-overlay {position:absolute;inset:-10px 0;z-index:1}
+    </style><main class="VinylPageContainer_test">
+      <div class="page-header draggable"><div class="left"><button class="close" aria-label="收起"></button></div></div>
+      <div><div class="VinylPageLayoutContainer_test">
+        <div class="vinyl" data-testid="tid_vinylcover_cover"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></div>
+        <div class="display"><div class="TrackTitleContainer_test"><div class="title">很长的歌名用来验证窄窗省略</div><div class="artist"><span>歌手</span></div></div>
+          <div class="TrackDisplayContainer_test"><ul class="tab-group"><li class="tab active">歌词</li><li class="tab">百科</li><li class="tab">相似推荐</li></ul>
+          <div class="area lyric-mode"><ul class="lyric"></ul></div></div>
+        </div></div></div>
+      <div class="page-footer"><div class="slider-vinyl"><div class="hotzone-overlay"></div><input type="range" max="120" value="24" hidden></div>
+        <div class="vinyl-page-bar-wrapper"><div class="middle"><button data-testid="tid_playbar_prev_btn"></button><button class="play-btn"></button><button data-testid="tid_playbar_next_btn"></button><button data-testid="tid_playbar_playlist_btn"></button></div></div>
+      </div></main>`;
+    const list = query('.lyric');
+    for (let i=0;i<24;i++) {
+      const line = doc.createElement('li');
+      line.className = 'line';
+      line.dataset.time = i*4;
+      const p = doc.createElement('p');
+      p.textContent = i===6 ? '这一行长歌词在窄窗内换行' : '歌词第'+i+'行';
+      line.append(p);
+      list.append(line);
+    }
+    const state = {playing:{playingState:1, playingMode:'playOrder', playingVolume:.4}, setting:{lyricMode:'none'}, 'async:lyric':{tlyricLines:['译文']}};
+    const store = {getState:()=>state,subscribe:()=>()=>{},dispatch(){}};
+    query('.middle').__reactFiberTest = list.__reactFiberTest = {memoizedProps:{store}};
+    const location = {protocol:'orpheus:'};
+    win.Function('location','localStorage','rules','('+installPlayback.toString()+')(rules)')(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
+    win.Function('location','('+installLyricMotion.toString()+')()')(location);
+    await paint(); await paint();
+    const rect = s => query(s).getBoundingClientRect();
+    const inside = r => r.width>0 && r.height>0 && r.left>=-.5 && r.right<=width+.5 && r.top>=-.5 && r.bottom<=height+.5;
+    function hit(element) {
+      const r = element.getBoundingClientRect();
+      return inside(r) && element.contains(doc.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }
+    const art=rect('.hl-artwork'), title=rect('.title'), tabs=rect('.tab-group'), current=rect('.hl-line[aria-current="true"]');
+    const rail=rect('.slider-vinyl'), play=rect('.play-btn'), volume=rect('.hl-volume'), views=rect('.hl-view-controls');
+    check(win.innerWidth===width && win.innerHeight===height && query('[data-hl-layout="portrait"]')?.clientWidth===width,'视口或自适应布局不符');
+    check(inside(art) && art.width===art.height && art.right<=title.left && inside(title),'封面和歌名重叠或越界');
+    check(tabs.top>=art.bottom && tabs.bottom<=current.top && inside(current) && current.bottom<=rail.top,'标签、封面或当前歌词重叠');
+    check(rail.bottom<=play.top && play.bottom<=volume.top && volume.bottom<=views.top,'进度、播放、音量或视图键互相遮挡');
+    for (const selector of ['.page-header .close','.tab','.hl-line[aria-current="true"]','.hotzone-overlay','[data-testid="tid_playbar_prev_btn"]','.play-btn','[data-testid="tid_playbar_next_btn"]','.hl-volume input','.hl-volume button','.hl-translation','.hl-view-lyrics','.hl-view-queue','.hl-actions summary']) {
+      const elements=[...doc.querySelectorAll(selector)];
+      check(elements.length && elements.every(hit),selector+' 点击被遮挡');
+    }
+    query('.hl-actions summary').click();
+    const original = [...doc.querySelectorAll('.hl-actions button')].find(b=>b.textContent==='网易云原版');
+    check(inside(rect('.hl-actions section')) && hit(original),'更多菜单或网易云原版键被遮挡');
+    original.click();
+    for (let i=0;i<10 && query('.hl-stage');i++) await paint();
+    const select = query('.hl-layout-select');
+    check(!query('[data-hl-layout]') && hit(select),'原版内无法选择布局');
+    select.value='auto';
+    select.onchange();
+    check(query('[data-hl-layout="portrait"]'),'从原版切回纵向布局失败');
+  } finally { frame.remove(); }
+}
+
+const result=document.querySelector('#result');
+try {
+  for (const [width,height] of [[360,760],[390,844]]) await verify(width,height);
+  result.dataset.status='passed';
+  result.textContent='通过：360×760 和 390×844 的歌词排版、控件和原版切换';
+} catch (e) {result.dataset.status='failed';result.textContent=e.message;}
+</script>
+</html>
