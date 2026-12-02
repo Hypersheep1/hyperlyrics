@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
- * [OUTPUT]: installLyricMotion 挂载歌词和连续的慢唱渐变。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
+ * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
  * [POS]: 播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,17 +21,21 @@ export function installLyricMotion(createWordEmphasis) {
       grid-column:1/-1;grid-row:2;width:100%;height:100%;min-height:0;box-sizing:border-box;}
     [data-hl-layout] .hl-layout-select {grid-column:2;grid-row:1;justify-self:end;max-width:100%;}
     [data-hl-layout="portrait"] [class^="TrackDisplayContainer_"] {row-gap:2px;}
-    [data-hl-layout] .hl-words {pointer-events:none;color:#ffffff59;}
+    [data-hl-layout] .hl-words {position:relative;display:block;pointer-events:none;color:#ffffff59;}
     [data-hl-layout] .hl-words > [data-fill="lit"] {color:white;}
-    [data-hl-layout] .hl-phrase[data-fill="partial"] {
-      color:transparent;-webkit-box-decoration-break:slice;box-decoration-break:slice;
-      background-image:linear-gradient(90deg,white calc(var(--hl-front) - var(--hl-feather)),
-        #ffffffe6 calc(var(--hl-front) - var(--hl-feather)/2),#ffffff73 calc(var(--hl-front) + var(--hl-feather)/2),
-        #ffffff59 calc(var(--hl-front) + var(--hl-feather)));
-      -webkit-background-clip:text;background-clip:text;}
-    [data-hl-layout] .hl-word[data-fill="partial"] {
-      background:linear-gradient(to right,white var(--lit),transparent var(--lit));
-      -webkit-background-clip:text;background-clip:text;}
+    [data-hl-layout] .hl-phrase[data-fill="partial"]:not([data-drawn]) {
+      color:transparent;background-image:linear-gradient(90deg,white var(--hl-front),#ffffff59 var(--hl-front));background-clip:text;}
+    [data-hl-layout] .hl-word[data-fill="partial"]:not([data-drawn]) {background:linear-gradient(to right,white var(--lit),transparent var(--lit));background-clip:text;}
+    [data-hl-layout] .hl-words > [data-drawn] {color:transparent;text-shadow:none;}
+    .hl-ink {position:absolute;display:block;white-space:pre;pointer-events:none;}
+    :not([data-drawn]) > .hl-ink {display:none;}
+    .hl-ink::before {content:attr(data-ink);display:block;color:#ffffff59;
+      text-shadow:0 0 var(--hl-halo,0em) rgb(255 255 255 / var(--hl-glow,0));}
+    [data-fill="lit"] > .hl-ink::before {color:white;}
+    [data-fill="partial"] > .hl-ink::before {color:transparent;background-image:linear-gradient(90deg,white calc(var(--hl-front) - var(--hl-feather)),
+      #ffffffe6 calc(var(--hl-front) - var(--hl-feather)/2),#ffffff73 calc(var(--hl-front) + var(--hl-feather)/2),
+      #ffffff59 calc(var(--hl-front) + var(--hl-feather)));background-size:var(--hl-run-width) 100%;
+      background-position:var(--hl-ink-offset) 0;background-repeat:no-repeat;-webkit-background-clip:text;background-clip:text;}
     [data-hl-layout] > .display:has(.hl-stage) {overflow:visible;}
     @property --hl-line-end {syntax:'<length>';inherits:true;initial-value:0px;}
     .hl-stage {--hl-line-end:clamp(14px,2.8vh,24px);--hl-bleed:calc(var(--hl-size)*.5);position:absolute;inset:0;inset-inline:calc(0px - var(--hl-bleed));overflow:hidden;color:white;font-size:var(--hl-size);
@@ -50,7 +54,8 @@ export function installLyricMotion(createWordEmphasis) {
     .hl-lines {position:relative;display:flow-root;}
     .hl-stage .hl-line {display:block;position:relative;width:100%;margin:0 0 .62em;padding:4px calc(8px + var(--hl-bleed));border:0;border-radius:10px;background:transparent;
       text-align:start;font:700 var(--hl-size)/1.21 system-ui,"PingFang SC",sans-serif!important;letter-spacing:normal;
-      white-space:normal;color:white;cursor:pointer;transition:background-color .18s,transform .52s cubic-bezier(.22,.76,.24,1),opacity .4s;}
+      white-space:normal;color:white;cursor:pointer;transition:background-color .18s,transform var(--hl-follow,.52s cubic-bezier(.22,.76,.24,1)),opacity .4s;}
+    @supports (transition-timing-function:linear(0,1)) {.hl-stage[data-advance] {--hl-follow:.8s linear(0,.048 4.17%,.157 8.33%,.293 12.5%,.422 16.67%,.605 20.83%,.708 25%,.789 29.17%,.857 33.33%,.925 41.67%,.98 50%,1 58.33%,1.007 64% 82%,1 100%);}}
     .hl-stage .hl-line.hl-offscreen {visibility:hidden;}
     /* 缩放期间冻结舞台向下继承的尺寸。行内不再引用视口单位，Blink 跳过整组歌词的样式重算。 */
     .hl-stage[data-live-resize] {--hl-size:var(--hl-wrap-font);--hl-line-end:var(--hl-wrap-end);}
@@ -72,6 +77,7 @@ export function installLyricMotion(createWordEmphasis) {
     .hl-stage[data-seek-motion] .hl-line {transition-property:opacity;transition-delay:0s!important;}
     .hl-stage[data-snap] .hl-line:not(:hover) p {transition:none;}
     .hl-line[aria-current="true"] p {text-shadow:0 0 .12em #ffffff30,0 0 .26em #ffffff12;}
+    .hl-line[aria-current="true"] > p:first-child:not(.hl-singing) {color:rgb(255 255 255 / calc(.35 + .65*var(--hl-entry,1)));transform:translateY(calc(-.063em*var(--hl-entry,0)));}
     .hl-line[aria-current="true"] p.hl-singing {text-shadow:none;}
     .hl-line[aria-current="true"] .hl-words {text-shadow:0 0 .12em #ffffff2c;}
     [data-hl-layout="wide"] .hl-stage .hl-line {padding-right:calc(var(--hl-line-end) + var(--hl-bleed));}
@@ -203,6 +209,7 @@ export function installLyricMotion(createWordEmphasis) {
     const parts=line.parts.filter(part=>normalize(part.text));
     // 原文决定字形和断行。时间戳以外的标点、空格随前一个词一起着色。
     const chars=Array.from(text);
+    const tail=line.parts[line.parts.length-1];
     for(const [i,part] of parts.entries()) {
       const target=normalize(part.text);
       const start=pos;
@@ -211,20 +218,22 @@ export function installLyricMotion(createWordEmphasis) {
       if(consumed!==target) return;
       if(i===parts.length-1) pos=chars.length;
       else while(pos<chars.length && !normalize(chars[pos]) && !/[（(“‘「『【]/u.test(chars[pos])) pos++;
-      entries.push({...part,text:chars.slice(start,pos).join('')});
+      const next=parts[i+1]?.at ?? tail.at+tail.duration;
+      entries.push({...part,restAfter:Math.max(0,next-part.at-part.duration),text:chars.slice(start,pos).join('')});
     }
     if(!entries.length) return;
-    paintWords=createWordEmphasis(layer,entries);
+    const paint=createWordEmphasis(layer,entries);
     paragraph.classList.add('hl-singing');
     paragraph.replaceChildren(layer);
     overlay=layer;
     geometryDirty=true;
+    return paint;
   }
   function setActiveRow(active) {
     if(active===row && (!overlay || overlay.isConnected)) return;
     clearWords();
     row=active;
-    if(active) attachWords(active);
+    if(active?.firstElementChild && createWordEmphasis) paintWords=attachWords(active) || createWordEmphasis(active.firstElementChild,[],Number(active.dataset.time)*1000);
   }
   let stage, strip, returning, sourceList, entries=[], timeline=[], index=-2, width=0, height=0, dirty=true, observer, manualUntil=0, offset=0, anchor=0;
   let visible=new Set(), geometryDirty=false, resizeObserver, resizeTimer,wrapWidth=0,wrapHeight=0,wrapMode;
@@ -350,7 +359,8 @@ export function installLyricMotion(createWordEmphasis) {
   function fitVisibleHighlight() {
     stage?.querySelectorAll('.hl-line:is(:hover,:focus-visible)').forEach(fitHighlight);
   }
-  document.fonts?.addEventListener('loadingdone',()=>{geometryDirty=true;fitVisibleHighlight();});
+  let inkRevision=0;
+  document.fonts?.addEventListener('loadingdone',()=>{inkRevision++;geometryDirty=true;fitVisibleHighlight();});
   function resetStage() {
     observer?.disconnect();
     resizeObserver?.disconnect();
@@ -427,10 +437,12 @@ export function installLyricMotion(createWordEmphasis) {
       strip.className='hl-lines';
       stage.append(strip);
       list.closest('.area').append(stage);
+      let hidden=true;
       resizeObserver=new ResizeObserver(([size])=>{
         const w=Math.round(size.contentRect.width),h=Math.round(size.contentRect.height);
         // 播放页收起后舞台为 0×0。跳过这次排版，展开时尺寸未变，歌词原位出现。
-        if(!w || !h) return;
+        if(!w || !h) {hidden=true;return;}
+        if(hidden) {inkRevision++;hidden=false;}
         if(stage && index!==-2 && (width!==w || height!==h)) show(index,{currentWidth:w,currentHeight:h});
       });
       resizeObserver.observe(stage);
@@ -599,6 +611,8 @@ export function installLyricMotion(createWordEmphasis) {
     const lowerBound=top=>boundary(entries.length,i=>entries[i].button.offsetTop<top);
     // 拖动窗口期间，远处歌词仅保留一行高度。用浏览位置所在行维持滚轮锚点。
     const browsing=Boolean(manualUntil || returning);
+    if(old!==next || browsing || seekFrom || snap || resizing || settled)
+      stage.toggleAttribute('data-advance',old>=0 && next===old+1 && !browsing && !seekFrom && !pendingSeek && !resizing && !snap && !settled && store?.getState().playing?.playingState===2);
     const pivot=browsing ? entries[Math.max(0,lowerBound(offset)-1)] : null;
     const rowOffset=pivot ? offset-pivot.button.offsetTop : 0;
     const placeholderHeight=pivot && wasResizing && !visible.has(pivot) ? pivot.button.offsetHeight : 0;
@@ -657,7 +671,6 @@ export function installLyricMotion(createWordEmphasis) {
     for(let i=start;i<end;i++){
       const entry=entries[i],button=entry.button;
       const distance=Math.abs(i-next);
-      // 重新进入缓冲区的行直接定位，避免从上次播放位置滑过视区。
       button.style.transitionProperty=visible.has(entry)?'':'none';
       button.style.transitionDelay=Math.min(distance*26,104)+'ms';
       button.style.transform='translateY('+y+'px)';
@@ -719,7 +732,6 @@ export function installLyricMotion(createWordEmphasis) {
     const advance=running?Math.max(0,Math.min(now-sample,bridging?Infinity:1000))*(state.playingSpeed||1):0;
     let position=clock+advance+(state?.freeTrialInfo?.start||0)*1000;
     const slider=range?.valueAsNumber*1000;
-    // 暂停时重新进入歌词页，原生时钟要到下一次播放才发布数值。
     if(Number.isFinite(slider) && (!Number.isFinite(position)||Math.abs(position-slider)>(running?1250:180))) {
       position=running && range.__hlPlayhead ? range.__hlPlayhead(state.resourceTrackId)*1000 : slider;
     }
@@ -777,7 +789,10 @@ export function installLyricMotion(createWordEmphasis) {
     advanceReturn(now);
     const state=store?.getState?.().playing;
     const time=positionAt(now,state);
-    if(Number.isFinite(time)) paintWords?.(time,stage?.hasAttribute('data-live-resize')?wrapWidth:width);
+    if(Number.isFinite(time) && paintWords) {
+      const frozen=stage?.hasAttribute('data-live-resize');
+      paintWords(time,frozen?wrapWidth:width,frozen?wrapHeight:height,inkRevision);
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

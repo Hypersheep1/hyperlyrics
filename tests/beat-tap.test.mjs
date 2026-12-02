@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 向生产检测器传入合成 PCM、节拍标记与播放时钟。
- * [OUTPUT]: 检查分包、静音、回弹、定位与网络恢复。
+ * [OUTPUT]: 检查分包、静音、回弹、连续两拍的波龄、定位与网络恢复。
  * [POS]: 对照 Mac 节拍时间表和旧版音频桥的行为。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -97,6 +97,17 @@ test('官方节拍限于打击乐区间，暂停和跳转时丢弃余震', () =>
   for(let t=950;t<2150;t+=50)read(t,510+t-900);
   assert.equal(read(2150,1760),0);
   tap.stop();assert.equal(read(2160,1770),0);
+});
+
+test('后拍抵达中心时保留前拍的外圈，暂停立即清空波列', () => {
+  const clock={track:'42',position:0,speed:1,playing:true,feature:score};
+  const tap=scoreTap(clock,()=>assert.fail('已有本地节拍'));
+  tap.start();let waves;
+  for(let ms=0;ms<=1080;ms+=20) {clock.position=ms;waves=tap.read(ms).waves;}
+  assert.ok(Math.abs(waves[0]-.58)<.001 && Math.abs(waves[2]-.08)<.001);
+  assert.ok(waves[1]>.5 && waves[3]>.5);
+  clock.playing=false;assert.ok(tap.read(1100).waves.every(value=>value===0));
+  tap.stop();
 });
 
 test('从网易云匿名读取当前曲目的节拍，切歌后丢弃旧请求', async () => {

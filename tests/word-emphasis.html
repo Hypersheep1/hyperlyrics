@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 用合成 YRC 和播放器时钟驱动生产歌词渲染器及长音绘制。
-  [OUTPUT]: 逐帧检查整句非线性波前、词界速度、换行与播放状态。
+  [OUTPUT]: 逐帧检查词界速度、长音起落、光晕、换行与播放状态。
   [POS]: 浏览器读取实际文字排版与渐变。测试不请求歌曲。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -45,6 +45,10 @@ async function verify() {
   check(quick?.classList.contains('hl-word'),'独立短词没有沿用逐词填色');
   function position(t){slider.value=t/1000;sendTime({current:t/1000});}
   async function sample(t){position(t);await paint();await paint();}
+  const plain=document.createElement('p'),lineTime=createWordEmphasis(plain,[],1000);
+  lineTime(1090);const midEntry=Number(plain.style.getPropertyValue('--hl-entry'));
+  lineTime(1300);check(Number(plain.style.getPropertyValue('--hl-entry'))===1,'整行起唱没有完成');
+  lineTime(1090);check(midEntry===(reduced?1:.5) && Number(plain.style.getPropertyValue('--hl-entry'))===midEntry,'无逐词时间时整行起唱未随时钟回拖');
   if(reduced){
     await sample(7200);
     check(!layer.querySelector('.hl-phrase') && word('书')?.dataset.fill==='partial' && word('里')?.dataset.fill==='dim','减少动态时没有按原时标填色');
@@ -53,9 +57,25 @@ async function verify() {
     return;
   }
   for(const phrase of [slow,chinese,word('morning'),word('we are')]){
-    check(phrase?.classList.contains('hl-phrase') && phrase.childNodes.length===1 && phrase.firstChild.nodeType===Node.TEXT_NODE,'相邻慢唱词没有共用同一段原文和波前');
-    check(getComputedStyle(phrase).transform==='none' && getComputedStyle(phrase).top==='auto','字形基线发生位移');
+    check(phrase?.classList.contains('hl-phrase') && phrase.firstChild.nodeType===Node.TEXT_NODE,'相邻慢唱词没有共用同一段原文和波前');
+
   }
+  // 长音 3.96 秒。在原文坐标内检查起唱、波峰、退场和回拖的实际字形。
+  const specimen=document.createElement('div');specimen.className='hl-words';
+  specimen.style.cssText='font:700 47px/1.21 system-ui;width:400px';
+  document.querySelector('[data-hl-layout]').append(specimen);
+  const sing=createWordEmphasis(specimen,[{at:0,duration:3960,text:'Shine'}]);
+  const pose=t=>{
+    sing(t,400);
+    return [...specimen.querySelectorAll('.hl-ink')].map(e=>{const m=new DOMMatrix(getComputedStyle(e).transform);
+      return {x:m.a,y:m.f,glow:getComputedStyle(e).getPropertyValue('--hl-halo')};});
+  };
+  const crest=pose(1550),tail=pose(3100),end=pose(4300),reset=pose(1550);
+  check(crest.length===5,'慢词只有填色，缺少可升起的字形');
+  check(crest[0].x>1.12 && crest[0].y < -2 && crest[4].x<1.015,'长音起伏没有按位置错峰');
+  check(tail[0].x<1.025 && tail[4].x>1.055 && end[0].x===1,'尾字未接续首字的回落');
+  check(crest[0].glow!==end[0].glow && JSON.stringify(crest)===JSON.stringify(reset),'光晕或回拖未与演唱时间对齐');
+  specimen.remove();
   const front=element=>parseFloat(element.style.getPropertyValue('--hl-front'));
   // 从实际字宽推算词界在整段中的位置。
   function fraction(phrase,offset){
@@ -103,7 +123,7 @@ async function verify() {
   check(slow.dataset.fill==='partial' && chinese.dataset.fill==='dim','向后定位留下未来唱词的亮色');
   result.dataset.samples=steps.size;
 }
-try {await verify();result.dataset.status='passed';result.textContent='通过：整段亮色连续跨过词界，覆盖换行、休止、暂停、半速和回拖';}
+try {await verify();result.dataset.status='passed';result.textContent='通过：填色连续，字形错峰抬升，回拖还原光晕和姿态';}
 catch(e){result.dataset.status='failed';result.textContent=e.message;}
 </script>
 </html>

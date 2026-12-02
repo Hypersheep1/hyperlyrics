@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Mac CEF 使用网易云逐曲节拍与歌词播放时钟。旧网页桥提供 AudioData。
- * [OUTPUT]: 导出 createBeatTap()，返回 { start(), stop(), read(now) }。read 给出鼓点脉冲、低频能量与带方向的阻尼回弹。
+ * [OUTPUT]: 导出 createBeatTap()，返回 { start(), stop(), read(now) }。read 给出鼓点脉冲、低频能量、回弹及最近四拍的拍龄与力度。
  * [POS]: backdrop.mjs 的音频输入。经 toString 注入页面，常量写在函数体内。Mac CEF 按官方节拍触发。有打击乐区间时限制范围。旧网页与歌词特效共用 PCM。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,7 +21,8 @@ export function createBeatTap() {
   const scoreMode = !!(window.ncmChannelOSX && !window.webkit && !window.channel);
   const native = window.legacyNativeCmder, adapter = native?._envAdapter;
   const EVENT = 'audioplayer.onAudioData';
-  const empty = { pulse: 0, energy: 0, rebound: 0 };
+  const waves = new Float32Array(8);
+  const empty = { pulse: 0, energy: 0, rebound: 0, waves:new Float32Array(8) };
 
   let active = false, format = '', low = 0, mean = 0, variance = 0, level = 0;
   let lastData = 0, lastEnable = 0, lastBeat = -1e9, beatAt = -1e9, strength = 0;
@@ -246,13 +247,21 @@ export function createBeatTap() {
     const pulse = strength * (1 - Math.exp(-age / ATTACK)) * Math.exp(-age / DECAY);
     // 能量本身缓慢衰减，静音段背景回到呼吸状态。
     level *= now - lastData > 300 ? .96 : 1;
-    while (impacts.length && now - impacts[0].at >= TAIL) impacts.shift();
+    // 外圈比中心晚到约 0.4 秒。下一拍抵达中心时，上一拍仍在外圈传播。
+    while (impacts.length && now - impacts[0].at >= TAIL+400) impacts.shift();
+    waves.fill(0);
+    const first = Math.max(0,impacts.length-4);
     let rebound = 0;
-    for (const impact of impacts) {
-      const age = now - impact.at;
-      rebound += impact.strength * Math.sin(Math.PI * age / HALF_WAVE) * Math.exp(-age / DAMPING);
+    for (let i=0;i<impacts.length;i++) {
+      const impact=impacts[i], age=now-impact.at;
+      if (i>=first) {
+        const slot=(i-first)*2;
+        waves[slot]=age/1000;
+        waves[slot+1]=impact.strength;
+      }
+      if (age<TAIL) rebound += impact.strength * Math.sin(Math.PI * age / HALF_WAVE) * Math.exp(-age / DAMPING);
     }
-    return { pulse, energy: level, rebound };
+    return { pulse, energy: level, rebound, waves };
   }
 
   return {

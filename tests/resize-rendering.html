@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 加载播放页使用的背景和歌词渲染器。色场使用真实 WebGL。
-  [OUTPUT]: 记录缩放期间的画布重分配、节拍订阅与歌词高度读取。核对着色器的回弹与减少动态。
+  [OUTPUT]: 记录缩放期间的画布重分配、节拍订阅与歌词高度读取。核对涟漪传播、全屏明度与减少动态。
   [POS]: 真实 ResizeObserver 交付每次尺寸变化。可控时钟区分连续拖动和 110 毫秒停稳。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -70,7 +70,7 @@ async function run() {
   await image.decode();
   const beats = {
     start() {readings.starts++; readings.listening=true;}, stop() {readings.listening=false;},
-    read() {return {pulse:0,energy:0,rebound:-.4};}
+    read() {return {waves:new Float32Array([.24,.75,0,0,0,0,0,0])};}
   };
   const clock = resizeTimers();
   for (const render of [installLyricMotion,installBackdrop]) {
@@ -82,13 +82,15 @@ async function run() {
   check(layout.closest('main').hasAttribute('data-hl-painted'), '背景没有完成首帧');
   const stage = layout.querySelector('.hl-stage'), canvas = layout.querySelector('canvas.hl-backdrop');
   const gl = canvas.getContext('webgl'), program = gl.getParameter(gl.CURRENT_PROGRAM);
-  const rebound = gl.getUniform(program, gl.getUniformLocation(program,'rebound'));
-  check(Math.abs(rebound - (reduced ? 0 : -.4)) < 1e-5, '着色器的回弹方向或减少动态状态不符');
+  const waves=gl.getUniformLocation(program,'waves[0]');
+  check(waves,'鼓点没有向外传播的时间信息');
+  const input=gl.getUniform(program,waves);
+  check(Math.abs(input[1]-(reduced?0:.75))<1e-5,'鼓点强度或减少动态状态不符');
   clock.advance(110);
   await paint();
   // 同色封面没有可移动的色块。相同坐标在有拍、无拍时必须逐像素相同。
-  function beatPixels(impact) {
-    for(const key of ['pulse','energy','rebound']) gl.uniform1f(gl.getUniformLocation(program,key),impact);
+  function beatPixels(age,strength=0) {
+    gl.uniform2fv(waves,new Float32Array([age,strength,0,0,0,0,0,0]));
     gl.drawArrays(gl.TRIANGLES,0,3);
     const bytes=new Uint8Array(canvas.width*canvas.height*4);
     gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
@@ -96,13 +98,15 @@ async function run() {
   }
   const still=beatPixels(0);
   check(still.some((v,i)=>i%4===0 && v>20),'无法采样封面亮度');
-  check(beatPixels(.75).every((v,i)=>still[i]===v),'鼓点改变了纯色背景的明度');
-  // 同一张双色测试封面必须往相反方向弹动，才能同时满足纯色不闪和网格有位移。
+  check(beatPixels(.18,.75).every((v,i)=>still[i]===v),'鼓点改变了纯色背景的明度');
+  // 用有横纵色差的封面测量波到达内外圈的时刻。
   const colored=document.createElement('canvas');
   colored.width=4;colored.height=4;
   const ctx=colored.getContext('2d');
-  ctx.fillStyle='#235992';ctx.fillRect(0,0,4,2);
-  ctx.fillStyle='#e1844a';ctx.fillRect(0,2,4,2);
+  for(let y=0;y<4;y++) for(let x=0;x<4;x++) {
+    ctx.fillStyle='rgb('+(25+x*61)+','+(40+y*46)+','+(210-20*x-21*y)+')';
+    ctx.fillRect(x,y,1,1);
+  }
   const unit=gl.getParameter(gl.ACTIVE_TEXTURE);
   const texture=gl.createTexture(), original=[];
   for(let i=0;i<2;i++) {
@@ -112,12 +116,37 @@ async function run() {
   }
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,colored);
-  const center=beatPixels(0), up=beatPixels(.75), back=beatPixels(-.4);
-  let reversing=0;
-  for(let i=0;i<center.length;i+=4) if((up[i]-center[i])*(back[i]-center[i])<0) reversing++;
-  check(reversing>canvas.width*canvas.height*.05,'鼓点没有推动既有色块弹起并回落');
+  const center=beatPixels(0),near=beatPixels(.13,.75),far=beatPixels(.37,.75);
+  const w=canvas.width,h=canvas.height,span=Math.hypot(w,h)/2;
+  function delta(image,min,max) {
+    let sum=0,n=0;
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+      const r=Math.hypot(x+.5-w/2,y+.5-h/2)/span;
+      if(r<min || r>max)continue;
+      const i=(y*w+x)*4;
+      sum+=Math.abs(image[i]-center[i]);n++;
+    }
+    return sum/n;
+  }
+  check(delta(near,.08,.30)>1 && delta(near,.70,.91)<.05,'鼓点没有从画面中央开始');
+  check(delta(far,.58,.83)>.6,'外圈没有在内圈之后弹动 '+delta(far,.58,.83).toFixed(3));
+  check(delta(beatPixels(.13,.36),.08,.30)>.45,'轻拍没有推动内圈色块');
+  function meanShift(image,base) {
+    let sum=0;
+    for(let i=0;i<image.length;i+=4)
+      sum+=.213*(image[i]-base[i])+.715*(image[i+1]-base[i+1])+.072*(image[i+2]-base[i+2]);
+    return Math.abs(sum)/(w*h);
+  }
+  let maximumShift=Math.max(meanShift(near,center),meanShift(far,center));
+  for(const [x,y,size] of [[1,1,2],[0,1,1],[2,0,2]]) {
+    ctx.fillStyle='#101010';ctx.fillRect(0,0,4,4);ctx.fillStyle='#f5f5f5';ctx.fillRect(x,y,size,size);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,colored);
+    const base=beatPixels(0);
+    for(const age of [.08,.16,.24,.32,.40,.48,.56]) maximumShift=Math.max(maximumShift,meanShift(beatPixels(age,.75),base));
+  }
+  check(maximumShift<1,'对比封面的全屏平均明度变化 '+maximumShift.toFixed(3));
   original.forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);});
-  gl.activeTexture(unit);gl.deleteTexture(texture);beatPixels(rebound);
+  gl.activeTexture(unit);gl.deleteTexture(texture);beatPixels(0);
   count(stage,'clientHeight',Element.prototype,() => readings.height++);
   for (const key of ['width','height']) count(canvas,key,HTMLCanvasElement.prototype,null,() => readings.allocations++);
   const idleUntil = performance.now() + 350;
@@ -155,7 +184,7 @@ async function run() {
   listenedDuringDrag ||= readings.listening || readings.starts !== startsAtFreeze;
   clock.advance(1);
   await paint(); await paint();
-  const stats = {idleReads, allocationsDuringDrag, listenedDuringDrag, heldWidth, endWidth, settledWidth:canvas.width};
+  const stats = {maximumShift,innerMotion:delta(near,.08,.3),outerMotion:delta(far,.58,.83),idleReads, allocationsDuringDrag, listenedDuringDrag, heldWidth, endWidth, settledWidth:canvas.width};
   output.textContent = JSON.stringify(stats);
   check(idleReads === 0, '播放行未变时仍在读取舞台高度');
   check(!listenedDuringDrag, '画布冻结期间仍在采集节拍');

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 从 src/lyric-motion.mjs 加载播放页使用的歌词渲染器。
-  [OUTPUT]: 浏览器逐帧检查停滚时间、可见行连续性及连续两帧的落位。
+  [OUTPUT]: 浏览器逐帧检查停滚时间、可见行连续性及自然换行的抬升与回弹。
   [POS]: 在独立文档中冻结播放时钟，重放两个方向的滚轮手势与歌曲页的冒泡监听。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -126,6 +126,22 @@ async function browse(distance) {
         const before = delay(target.previousElementSibling), after = delay(target.nextElementSibling);
         check((after - before) * direction > 0, '点击动画的传播方向与屏上位移相反');
       }
+    }
+    if(distance===-2050 && !reduced) {
+      playing.playingState=2;
+      range.value=244;
+      const target=stage.querySelector('.hl-line[data-time="244"]');
+      const deadline=win.performance.now()+900;
+      let motion;
+      while(!motion && win.performance.now()<deadline) {
+        await paint();motion=target.getAnimations().find(a=>a.transitionProperty==='transform');
+      }
+      check(stage.hasAttribute('data-advance') && motion,'自然换行缺少整行抬升');
+      motion.pause();const steps=motion.effect.getKeyframes();
+      const y=style=>new DOMMatrix(style).m42;
+      const from=y(steps[0].transform),to=y(steps.at(-1).transform);
+      const at=async(t)=>{motion.currentTime=t;await paint();return (y(win.getComputedStyle(target).transform)-from)/(to-from);};
+      check(Math.abs(await at(200)-.708)<.035 && await at(560)>1.002,'自动换行抬升和越位未符合录屏轨迹');
     }
     if (distance === 2050) {
       // 原生行顺序可与时间顺序不同。同一时刻使用列表中靠后的行。

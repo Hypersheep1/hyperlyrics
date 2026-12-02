@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。节拍只改变色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。节拍从画面中心向外传播，只扭曲色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。首帧覆盖后收起原生背景。
  * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放节拍订阅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -33,13 +33,13 @@ export function installBackdrop(createBeatTap) {
   let listeners = 0;
 
   // ============ 着色器 ============
-  // 两层值噪声做不规则域扭曲，再按平滑插值读取 4×4 色网格。鼓点使已经流动的网格沿纵向弹动。
+  // 两层值噪声做不规则域扭曲，再按平滑插值读取 4×4 色网格。每一拍从画面中央向外传播，波峰与回弹依次经过各处。
   const vertex = `attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0.,1.);}`;
   const fragment = `precision mediump float;
     varying vec2 v;
     uniform sampler2D prev,next;
-    uniform float mixing,time,rebound,aspect;
-    uniform vec2 focus;
+    uniform float mixing,time,aspect;
+    uniform vec2 waves[4];
     float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
     float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
       return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y)*2.-1.;}
@@ -47,14 +47,37 @@ export function installBackdrop(createBeatTap) {
       vec2 c=clamp(uv,0.,1.)*${GRID-1}.,i=min(floor(c),vec2(${GRID-2}.)),f=c-i;
       f=f*f*(3.-2.*f);
       return texture2D(t,(i+f+.5)/${GRID}.).rgb;}
+    float wave(float radius){
+      float value=0.;
+      for(int i=0;i<4;i++){
+        float age=waves[i].x-.38*radius;
+        if(waves[i].y>0. && age>0. && age<.62)
+          value+=waves[i].y*sin(31.*age)*exp(-8.*age);
+      }
+      return value;
+    }
+    vec2 bend(vec2 uv){
+      const float pi=3.14159265;
+      vec2 a=sin(pi*uv),b=cos(pi*uv),c=sin(2.*pi*uv),d=cos(2.*pi*uv);
+      float h=a.x*a.y,tilt=.22*c.x*c.y;
+      vec2 grad=pi*vec2(b.x*a.y,a.x*b.y);
+      vec2 slant=2.*pi*.22*h*vec2(d.x*c.y,c.x*d.y);
+      vec2 g1=(1.+tilt)*grad+slant,g2=(1.-tilt)*grad-slant;
+      float front=wave(sqrt(max(0.,1.-h*(1.+tilt))));
+      float back=wave(sqrt(max(0.,1.-h*(1.-tilt))));
+      vec2 g=g1*front-.72*g2*back;
+      return .068*min(aspect,1./aspect)*vec2(g.y,-g.x);
+    }
     void main(){
-      vec2 uv=vec2(v.x,1.-v.y);
-      float weight=exp(-length((uv-focus)*vec2(aspect,1.))*2.2);
-      vec2 displaced=uv-vec2(0.,rebound*.032*(.4+.6*weight));
-      vec2 p=displaced*vec2(aspect,1.);
+      vec2 uv=vec2(v.x,1.-v.y),sampleUV=uv;
+      if(waves[0].y>0.){
+        // 沿两组交错的等值线扭动，位移场无散度。中点积分保持色块面积。
+        for(int i=0;i<2;i++) sampleUV-=.5*bend(sampleUV-.25*bend(sampleUV));
+      }
+      vec2 p=sampleUV*vec2(aspect,1.);
       vec2 q=vec2(noise(p*1.25+vec2(time*.34,-time*.26)),noise(p*1.25+vec2(5.2-time*.29,1.3+time*.31)));
       vec2 r=vec2(noise(p*2.2+q*1.7+vec2(time*.17,1.7)),noise(p*2.2+q*1.7+vec2(8.3,-time*.19)));
-      vec2 w=displaced+.2*r;
+      vec2 w=sampleUV+.2*r;
       vec3 col=mix(mesh(prev,w),mesh(next,w),mixing);
       col=mix(vec3(dot(col,vec3(.299,.587,.114))),col,1.18);
       float y=uv.y;
@@ -100,7 +123,7 @@ export function installBackdrop(createBeatTap) {
     const position = gl.getAttribLocation(program,'p');
     gl.enableVertexAttribArray(position);
     gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
-    const uniform = Object.fromEntries(['prev','next','mixing','time','rebound','aspect','focus']
+    const uniform = Object.fromEntries(['prev','next','mixing','time','aspect','waves[0]']
       .map(name => [name,gl.getUniformLocation(program,name)]));
     for (let unit = 0; unit < 2; unit++) {
       const texture = gl.createTexture();
@@ -123,13 +146,12 @@ export function installBackdrop(createBeatTap) {
         gl.uniform1i(uniform.prev,1-front);
         gl.uniform1i(uniform.next,front);
       },
-      draw({mixing,time,rebound,focus}) {
+      draw({mixing,time,waves}) {
         gl.viewport(0,0,canvas.width,canvas.height);
         gl.uniform1f(uniform.mixing,mixing);
         gl.uniform1f(uniform.time,time);
-        gl.uniform1f(uniform.rebound,rebound);
+        gl.uniform2fv(uniform['waves[0]'],waves);
         gl.uniform1f(uniform.aspect,canvas.width/canvas.height);
-        gl.uniform2f(uniform.focus,focus[0],focus[1]);
         gl.drawArrays(gl.TRIANGLES,0,3);
       },
     };
@@ -159,25 +181,16 @@ export function installBackdrop(createBeatTap) {
       listen(drawing && !reduced.matches);
       if (!frame && drawing) frame = requestAnimationFrame(draw);
     }
-    // 封面中心附近的网格位移最大。宽窗在左栏，窄窗在顶部。
-    function focus() {
-      const art = layout.querySelector('.hl-artwork') || layout.querySelector(coverSelector);
-      const r = art?.getBoundingClientRect(), box = layout.getBoundingClientRect();
-      if (!r?.width || !box.width) return [.25,.45];
-      return [(r.left+r.width/2-box.left)/box.width,(r.top+r.height/2-box.top)/box.height];
-    }
-    let center = [.25,.45], tick = 0;
+    const still=new Float32Array(8);
     function draw(now) {
       frame = 0;
       if (!canDraw()) { listen(false); return; }
       const elapsed = lastDraw === undefined ? 0 : Math.min(100,now-lastDraw)/1000;
       lastDraw = now;
-      // 隐藏歌词时封面平移到中央。圆心每半秒校准一次，避免逐帧强制排版。
-      if (++tick % 30 === 0) center = focus();
-      const rebound = reduced.matches ? 0 : beats.read(now).rebound || 0;
+      const waves=reduced.matches ? still : beats.read(now).waves;
       if (!reduced.matches) clock += elapsed*.5;
       const t = Math.min(1,(now-changedAt)/FADE);
-      renderer.draw({mixing:t*t*(3-2*t),time:clock,rebound,focus:center});
+      renderer.draw({mixing:t*t*(3-2*t),time:clock,waves});
       if (page && !page.hasAttribute('data-hl-painted')) page.setAttribute('data-hl-painted','');
       if (!reduced.matches || t < 1) schedule();
     }
@@ -185,7 +198,6 @@ export function installBackdrop(createBeatTap) {
       const width = Math.max(64,Math.round(layout.clientWidth*SCALE)), height = Math.max(64,Math.round(layout.clientHeight*SCALE));
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
-      center = focus();
     }
     function update() {
       if (!canDraw() || resizeTimer) { listen(false); return; }
