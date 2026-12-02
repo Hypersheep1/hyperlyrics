@@ -1,0 +1,109 @@
+<!doctype html>
+<!--
+  [INPUT]: 播放页渲染器、播放页样式和网易云播放设置接口。
+  [OUTPUT]: 验证译文开关、视图恢复及两个方向的选中圆位移。
+  [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>播放页控件回归</title>
+<pre id="result">正在验证翻译与视图切换…</pre>
+<main class="VinylPageContainer_test">
+  <div><div class="VinylPageLayoutContainer_test"><div class="display">
+    <div class="TrackDisplayContainer_test"><div class="tab-group">歌词</div><div class="area"></div></div>
+  </div></div></div>
+  <div class="page-footer"><div class="middle"><button data-testid="tid_playbar_playlist_btn">播放列表</button></div></div>
+</main>
+<script type="module">
+import { installPlayback } from '../src/playback.mjs';
+import { playbackStyle } from '../src/playback-style.mjs';
+
+const query = selector => document.querySelector(selector);
+const paint = () => new Promise(requestAnimationFrame);
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const snapshot = {
+  playing: {playingMode:'playOrder', playingState:1, playingVolume:.3},
+  setting: {lyricMode:'none'},
+  'async:lyric': {tlyricLines:['译文']}
+};
+let refresh;
+const actions = [];
+query('.middle').__reactFiberTest = {memoizedProps:{store:{
+  getState: () => snapshot,
+  subscribe(callback) { refresh = callback; return () => {}; },
+  dispatch(action) {
+    check(action.type === 'setting/changeLyricMode' && action.payload.type === 'translate', '译文按钮发出了错误的指令');
+    actions.push(action.payload.checked);
+    snapshot.setting.lyricMode = action.payload.checked ? 'translate' : 'none';
+    refresh();
+  }
+}}};
+query('[data-testid="tid_playbar_playlist_btn"]').onclick = () => {
+  const sheet = document.createElement('div');
+  sheet.id = 'page_pc_playlist';
+  const close = () => sheet.remove();
+  sheet.__reactFiberTest = {memoizedProps:{onCancel:close, onClose:close}};
+  document.body.append(sheet);
+};
+
+async function verify() {
+  const css = playbackStyle({miniIcon:'', transport:'', speakers:''});
+  const install = Function('location','localStorage','css','(' + installPlayback.toString() + ')(css)');
+  install({protocol:'orpheus:'}, {getItem:() => null, setItem() {}}, css);
+  await paint();
+  await paint();
+
+  const translation = query('.hl-translation'), pair = query('.hl-views');
+  const lyrics = query('.hl-view-lyrics'), queue = query('.hl-view-queue');
+  const page = query('[data-hl-player]');
+  check(!translation.disabled && translation.getAttribute('aria-pressed') === 'false', '译文按钮初态不符');
+  translation.click();
+  check(translation.getAttribute('aria-pressed') === 'true', '打开翻译后按钮未选中');
+  translation.click();
+  check(translation.getAttribute('aria-pressed') === 'false', '关闭翻译后按钮仍选中');
+  snapshot['async:lyric'].tlyricLines = [];
+  refresh();
+  translation.click();
+  check(translation.disabled && String(actions) === 'true,false', '无译文时仍能切换翻译');
+
+  const single = translation.getBoundingClientRect(), double = pair.getBoundingClientRect();
+  check(single.width === 36 && double.width === 72 && Math.abs(double.left - single.right - 6) < 1, '玻璃控件尺寸或间距偏移');
+  check(getComputedStyle(translation.parentElement).backdropFilter === getComputedStyle(pair).backdropFilter, '两组按钮的玻璃材质不同');
+
+  const reduced = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const indicator = () => new DOMMatrixReadOnly(getComputedStyle(pair, '::after').transform).m41;
+  async function switchView(button, view, start, end) {
+    check(indicator() === start, '选中圆起点错误');
+    button.click();
+    const deadline = performance.now() + 1200;
+    let x, moved = false;
+    do {
+      await paint();
+      x = indicator();
+      if (x > 0 && x < single.width) moved = true;
+    } while (x !== end && performance.now() < deadline);
+    check(page.dataset.hlView === view && x === end, '选中圆未到达 ' + view);
+    check(reduced ? !moved : moved, '选中圆的滑动与系统动态效果设置不符');
+  }
+  await switchView(queue, 'queue', 0, single.width);
+  await switchView(lyrics, 'lyrics', single.width, 0);
+  lyrics.click();
+  check(page.dataset.hlView === 'none', '歌词未收起');
+  queue.click();
+  check(page.dataset.hlView === 'queue', '收起歌词后未能打开队列');
+  queue.click();
+  check(page.dataset.hlView === 'none', '关闭队列未恢复之前的视图');
+}
+
+const result = query('#result');
+try {
+  await verify();
+  result.dataset.status = 'passed';
+  result.textContent = '通过：翻译开关、歌曲无译文、双向滑动和视图恢复';
+} catch (error) {
+  result.dataset.status = 'failed';
+  result.textContent = error.message;
+}
+</script>
+</html>

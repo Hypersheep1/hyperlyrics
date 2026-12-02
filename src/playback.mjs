@@ -1,0 +1,665 @@
+/**
+ * [INPUT]: playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
+ * [OUTPUT]: 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
+ *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键切换歌词栏与播放列表，队列气泡指向队列键。
+ *           左栏平移只由页面根节点的 --hl-shift 驱动。网易云卸下进度条期间原位保留静止副本。歌词布局在「更多」菜单中选择。
+ *           原生悬浮窗就绪时经绑定 hlGlassState 上报标签锚点，经 __hlGlassTap 执行回传点击。视图键始终由网页绘制。
+ * [POS]: apply-fonts.mjs 在页面中调用。再次接管时复用视图并更新样式表。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+export function installPlayback(css) {
+  if (location.protocol !== 'orpheus:') return;
+  if (!document.head || !document.body) {
+    document.addEventListener('DOMContentLoaded', () => installPlayback(css), { once: true });
+    return;
+  }
+  const existingStyle = document.getElementById('hl-playback-style');
+  if (existingStyle) {
+    if (existingStyle.textContent !== css) existingStyle.textContent = css;
+    return;
+  }
+  const layoutSelector = '[class^="VinylPageLayoutContainer_"]';
+  const style = document.createElement('style');
+  style.id = 'hl-playback-style';
+  style.textContent = css;
+  document.head.append(style);
+  const mounts = new Map();
+  const wideWindow=matchMedia('(min-aspect-ratio:33/25)');
+  let preferred;
+  try { preferred = localStorage.getItem('hl-playback-layout'); } catch {}
+  if (!['wide','portrait','original'].includes(preferred)) preferred = 'auto';
+  let lyricsShown = true;
+  try { lyricsShown = localStorage.getItem('hl-lyrics') !== 'off'; } catch {}
+
+  function loadArtwork(state,image,url) {
+    if(state.imageUrl!==url) {
+      state.imageUrl=url;
+      state.source='url('+JSON.stringify(url)+')';
+      state.requestSize=0;
+      state.request=null;
+    }
+    const pixels=Math.min(state.art.clientWidth,state.art.clientHeight)*devicePixelRatio;
+    const size=Math.min(2048,Math.ceil(pixels/128)*128);
+    const thumbnail=/([?&]thumbnail=)\d+y\d+(?=&|$)/;
+    if(!thumbnail.test(url) || size<=Math.max(state.requestSize,image.naturalWidth)) return;
+    const request=new Image();
+    state.request=request;
+    state.requestSize=size;
+    request.src=url.replace(thumbnail,(_,prefix)=>prefix+size+'y'+size);
+    request.decode().then(()=>{
+      if(state.request!==request || !state.art.isConnected || request.naturalWidth<image.naturalWidth) return;
+      state.source='url('+JSON.stringify(request.src)+')';
+      if(!state.swap) state.art.style.setProperty('--hl-art-image',state.source);
+    }).catch(()=>{ /* 高清图不可用时保留网易云详情页提供的图片。 */ });
+  }
+  function currentCoverScale(art) {
+    const transform=getComputedStyle(art).transform;
+    return transform==='none'?1:new DOMMatrixReadOnly(transform).a;
+  }
+  function updateCoverPlayback(state,playingState) {
+    // 队列切换期间会短暂进入 Stop。只有 Pause 和 Playing 改变封面尺寸。
+    if(playingState!==1 && playingState!==2) return;
+    const paused=playingState===1;
+    if(state.paused===paused) return;
+    const initial=state.paused===undefined;
+    state.paused=paused;
+    const end=paused ? .73 : 1;
+    const start=initial?end:currentCoverScale(state.art);
+    state.turn?.cancel();
+    state.art.toggleAttribute('data-hl-paused',paused);
+    if(start===end || state.art.parentElement?.dataset.hlLayout!=='wide' ||
+       matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+    // 暂停时收拢，恢复时越过原尺寸再回稳。
+    const curve=paused
+      ? [[0,0],[33,.045],[67,.17],[100,.32],[133,.47],[167,.61],[200,.72],[267,.86],[333,.93],[433,.975],[533,.99],[700,1]]
+      : [[0,0],[33,.075],[67,.25],[100,.49],[133,.72],[167,.88],[200,.98],[233,1.045],[267,1.08],[300,1.09],[333,1.08],[400,1.05],[467,1.012],[533,.99],[600,.985],[767,1]];
+    const duration=curve[curve.length-1][0];
+    state.turn=state.art.animate(curve.map(([time,p])=>({
+      offset:time/duration,transform:'scale('+(start+(end-start)*p)+')'
+    })),{id:'hl-cover-playback',duration});
+  }
+  function sync(layout, select) {
+    const state=mounts.get(layout),page=state.page;
+    select.value = preferred;
+    if (preferred === 'original') {
+      delete layout.dataset.hlLayout;
+      page?.removeAttribute('data-hl-player');
+      return;
+    }
+    const mode = preferred === 'auto' ? (wideWindow.matches ? 'wide' : 'portrait') : preferred;
+    if (layout.dataset.hlLayout !== mode) layout.dataset.hlLayout = mode;
+    if (page && page.dataset.hlPlayer!==mode) page.dataset.hlPlayer=mode;
+    const image = layout.querySelector('[data-testid="tid_vinylcover_cover"] img');
+    const url = image?.currentSrc || image?.src;
+    if(layout.dataset.hlLayout==='portrait' && state.turn?.id==='hl-cover-playback') state.turn.cancel();
+    if (!url) return;
+    const bar=layout.closest('[class^="VinylPageContainer_"]')?.querySelector('.page-footer #page_pc_mini_bar');
+    let track;
+    try { track=JSON.parse(bar?.getAttribute('data-log')||'{}').params?.s_cid; } catch {}
+    loadArtwork(state,image,url);
+    const changed=state.track && track && track!==state.track;
+    if(track) state.track=track;
+    if(changed && !state.paused && !matchMedia('(prefers-reduced-motion:reduce)').matches && layout.clientWidth) {
+      const start=currentCoverScale(state.art);
+      state.turn?.cancel();
+      clearTimeout(state.swap);
+      // 切歌时在谷底换图。四边关于中心对称。
+      const samples=[[0,1],[33,.974],[66,.933],[100,.891],[166,.821],[233,.785],[333,.749],
+        [466,.734],[533,.744],[600,.820],[666,.909],[733,.986],[800,1.021],[833,1.025],
+        [900,1.019],[1000,1.006],[1066,1],[1133,.998],[1333,1]];
+      state.turn=state.art.animate(samples.map(([time,scale])=>{
+        const value=time<466 ? .734+(start-.734)*(scale-.734)/.266 : scale;
+        return {offset:time/1333,transform:'scale('+value+')'};
+      }),{duration:1333});
+      state.swap=setTimeout(()=>{
+        state.art.style.setProperty('--hl-art-image',state.source);
+        state.swap=null;
+      },516);
+    } else if(!state.swap) {
+      state.art.style.setProperty('--hl-art-image',state.source);
+    }
+  }
+  function mountVolume(footer,store) {
+    const group=document.createElement('div');
+    group.className='hl-volume';
+    group.setAttribute('role','group');
+    group.setAttribute('aria-label','播放器音量');
+    const mute=document.createElement('button'),maximum=document.createElement('button');
+    mute.type=maximum.type='button';
+    const slider=document.createElement('input');
+    slider.type='range';
+    slider.min='0'; slider.max='100'; slider.step='1';
+    slider.setAttribute('aria-label','播放音量');
+    maximum.title='最大音量';
+    maximum.setAttribute('aria-label',maximum.title);
+    function display(percent) {
+      slider.value=String(percent);
+      slider.style.setProperty('--hl-volume',percent+'%');
+      slider.setAttribute('aria-valuetext',percent+'%');
+      mute.title=percent===0?'取消静音':'静音';
+      mute.setAttribute('aria-label',mute.title);
+      mute.setAttribute('aria-pressed',String(percent===0));
+    }
+    function set(percent) {
+      display(percent);
+      store.dispatch({type:'playing/setVolume',payload:{volume:percent/100}});
+    }
+    mute.onclick=()=>store.dispatch({type:'playing/switchMute'});
+    maximum.onclick=()=>set(100);
+    slider.oninput=()=>set(slider.valueAsNumber);
+    slider.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)) e.stopPropagation();};
+    group.append(mute,slider,maximum);
+    footer.append(group);
+    let last;
+    function refresh(value) {
+      if(!Number.isFinite(value) || value===last || slider.matches(':active')) return;
+      last=value;
+      display(Math.round(value*100));
+    }
+    const finishDrag=()=>requestAnimationFrame(()=>refresh(store.getState().playing.playingVolume));
+    slider.addEventListener('pointerup',finishDrag);
+    slider.addEventListener('pointercancel',finishDrag);
+    return {group,refresh};
+  }
+  function followSongPage(layout,footer) {
+    const pane=layout.parentElement;
+    const page=footer.closest('[class^="VinylPageContainer_"]');
+    // 网易云的分页层高为一个视口。百分比必须按分页层的高度解释。
+    const inViewport=value=>value.replace(/(translateY\([-+.\d]+)%\)/gi,'$1vh)');
+    let source,copy,previousScroll=false,lastTab;
+    function align() {
+      footer.style.setProperty('--hl-page-transform',inViewport(pane.style.transform || 'none'));
+      footer.style.setProperty('--hl-page-transition',pane.style.transition || 'none');
+    }
+    function syncAnimation() {
+      // 轻滚和回弹写入内联样式。跨页时网易云另开合成动画，共用它的时间轴与起点。
+      const active=pane.getAnimations().find(a=>!(a instanceof CSSTransition) &&
+        a.effect?.getKeyframes().some(frame=>frame.transform));
+      if(active===source) return;
+      copy?.cancel();copy=null;source=active;
+      if(!active) return;
+      const frames=active.effect.getKeyframes().map(f=>({
+        transform:inViewport(f.transform),offset:f.computedOffset,easing:f.easing
+      }));
+      copy=new Animation(new KeyframeEffect(footer,frames,active.effect.getTiming()),active.timeline);
+      copy.playbackRate=active.playbackRate;
+      copy.play();
+      const alignStart=()=>{if(source===active && active.startTime!==null) copy.startTime=active.startTime;};
+      if(active.startTime!==null) alignStart(); else active.ready.then(alignStart,()=>{});
+    }
+    const motion=new MutationObserver(()=>{align();syncAnimation();});
+    motion.observe(pane,{attributes:true,attributeFilter:['style']});
+    align();
+    const visibility=new IntersectionObserver(([entry])=>{
+      const shown=entry.intersectionRect.height;
+      footer.toggleAttribute('data-hl-offstage',shown<1);
+      page.toggleAttribute('data-hl-covered',shown>0 && shown>=entry.boundingClientRect.height-.5);
+    },{root:page,threshold:[0,.001,.999,1]});
+    visibility.observe(layout);
+    return {
+      refresh(scene) {
+        if(!scene) return;
+        if(scene.wheeling || previousScroll || lastTab!==scene.classicModeTab) syncAnimation();
+        previousScroll=scene.wheeling;lastTab=scene.classicModeTab;
+      },
+      dispose() {
+        motion.disconnect();visibility.disconnect();source=null;copy?.cancel();
+        footer.style.removeProperty('--hl-page-transform');
+        footer.style.removeProperty('--hl-page-transition');
+        footer.removeAttribute('data-hl-offstage');
+        page.removeAttribute('data-hl-covered');
+      }
+    };
+  }
+  // ============ 进度条留影 ============
+  // 收起与展开播放页时，网易云卸下进度条，直到展开动画结束后约 0.3 秒才重建。
+  // 卸下期间在原位放一份静止副本，真条回来后移除。副本不含 range 输入，歌词时钟读不到冻结的进度。
+  function keepRail(footer) {
+    let wrapper=null,copy=null;
+    function check() {
+      const rail=footer.querySelector('.slider-vinyl:not([data-hl-ghost])');
+      if(rail) {
+        wrapper=rail.parentElement;
+        copy?.remove();copy=null;
+        return;
+      }
+      const stack=footer.querySelector('.vinyl-page-bar-wrapper')?.parentElement;
+      if(!wrapper || copy?.isConnected || !stack) return;
+      copy=wrapper.cloneNode(true);
+      copy.inert=true;
+      copy.querySelectorAll('input').forEach(input=>input.remove());
+      copy.querySelector('.slider-vinyl')?.setAttribute('data-hl-ghost','');
+      stack.prepend(copy);
+    }
+    const observer=new MutationObserver(check);
+    observer.observe(footer,{childList:true,subtree:true});
+    check();
+    return {dispose(){observer.disconnect();copy?.remove();}};
+  }
+  function syncFavorite(state) {
+    const button=state.favorite,native=state.likeButton;
+    if(!button) return;
+    const liked=Boolean(native?.querySelector('.likenumber-red,[aria-label="like_red"],[title^="取消喜欢"]'));
+    button.disabled=!native || native.disabled || native.getAttribute('aria-disabled')==='true';
+    button.title=liked?'从我喜欢的音乐中移除':'添加到我喜欢的音乐';
+    button.setAttribute('aria-label',button.title);
+    button.setAttribute('aria-pressed',String(liked));
+  }
+  function mountControls(layout,state) {
+    const page=layout.closest('[class^="VinylPageContainer_"]');
+    const middle=page?.querySelector('.page-footer .middle');
+    const title=layout.querySelector('[class^="TrackTitleContainer_"]');
+    if(title && state.actions?.parentNode!==title) {
+      const actions=document.createElement('div');
+      actions.className='hl-song-actions';
+      const favorite=document.createElement('button');
+      favorite.type='button';favorite.className='hl-favorite';
+      favorite.onclick=()=>state.likeButton?.click();
+      const details=document.createElement('details');
+      details.className='hl-actions';
+      const summary=document.createElement('summary');
+      summary.title='更多歌曲操作';
+      summary.setAttribute('aria-label',summary.title);
+      const list=document.createElement('section');
+      for(const [label,selector] of [['收藏到歌单','[data-testid="tid_playbar_collect_btn"]']]) {
+        const action=document.createElement('button');
+        action.type='button';action.textContent=label;
+        action.onclick=()=>{details.open=false;page.querySelector('.page-footer '+selector)?.click();};
+        list.append(action);
+      }
+      // 歌词布局：写入隐藏的下拉框并复用其 onchange，存储与同步只有一条路径。
+      list.append(document.createElement('hr'));
+      const layouts=[['自适应歌词','auto'],['横向歌词','wide'],['纵向歌词','portrait'],['网易云原版','original']].map(([label,value])=>{
+        const option=document.createElement('button');
+        option.type='button';option.textContent=label;option.setAttribute('role','menuitemradio');
+        option.onclick=()=>{details.open=false;state.select.value=value;state.select.onchange();};
+        list.append(option);
+        return [option,value];
+      });
+      details.ontoggle=()=>{for(const [option,value] of layouts) option.setAttribute('aria-checked',String(preferred===value));};
+      details.onkeydown=e=>{if(e.key==='Escape'){details.open=false;summary.focus();}};
+      details.onfocusout=e=>{if(!details.contains(e.relatedTarget)) details.open=false;};
+      // 原生悬浮窗在时，「更多」弹出系统菜单；网页菜单只作后备。
+      summary.addEventListener('click',e=>{ if(openNativeMenu(details,summary,list)) e.preventDefault(); });
+      details.append(summary,list);actions.append(favorite,details);title.append(actions);
+      state.actions=actions;state.favorite=favorite;
+      syncFavorite(state);
+    }
+    if(!middle) return;
+    const footer=middle.closest('.page-footer');
+    if(state.footer!==footer) {
+      state.pageMotion?.dispose();
+      state.pageMotion=followSongPage(layout,footer);
+      state.railKeeper?.dispose();
+      state.railKeeper=keepRail(footer);
+      state.footer=footer;
+    }
+    const native=footer.querySelector('[data-testid="tid_redstar_btn"]');
+    if(state.likeButton!==native) {
+      state.likeObserver?.disconnect();
+      state.likeButton=native;
+      if(native) {
+        state.likeObserver=new MutationObserver(()=>syncFavorite(state));
+        state.likeObserver.observe(native,{subtree:true,childList:true,attributes:true,
+          attributeFilter:['title','aria-label','aria-disabled','disabled','class']});
+      }
+      syncFavorite(state);
+    }
+    if(state.controls===middle && middle.querySelector(':scope > .hl-repeat')) {
+      if(state.volume.group.parentNode!==footer) footer.append(state.volume.group);
+      return;
+    }
+    state.unsubscribe?.();
+    const fiber=Object.keys(middle).find(k=>k.startsWith('__reactFiber')||k.startsWith('__reactInternal'));
+    let store;
+    for(let f=middle[fiber];f&&!store;f=f.return) store=f.memoizedProps?.store||f.memoizedProps?.value?.store;
+    if(!store?.dispatch) return;
+    state.controls=middle;
+    state.store=store;
+    state.volume?.group.remove();
+    state.volume=mountVolume(footer,store);
+    const shuffle=document.createElement('button'),repeat=document.createElement('button');
+    shuffle.className='hl-mode';repeat.className='hl-mode hl-repeat';
+    shuffle.type=repeat.type='button';
+    const current=()=>store.getState().playing.playingMode;
+    function choose(mode){store.dispatch({type:'playing/switchPlayingMode',payload:{playingMode:mode,HeartBeatFlage:false}});}
+    shuffle.onclick=()=>choose(current()==='playRandom'?'playOrder':'playRandom');
+    repeat.onclick=()=>choose(({playCycle:'playOneCycle',playOneCycle:'playOrder'})[current()]||'playCycle');
+    let last,lastTips;
+    function refresh() {
+      const snapshot=store.getState(),playing=snapshot.playing;
+      syncTranslation(state,snapshot);
+      const list=snapshot.playingList||{};
+      const tips=[list.addTip,list.replaceTip,list.showRcmdMorePop].join();
+      if(lastTips!==undefined && tips!==lastTips) {
+        // 气泡在下一次渲染后挂载。连续数帧校正位置。
+        let frames=20;
+        const step=()=>{placeQueueBubble(state);if(--frames>0) requestAnimationFrame(step);};
+        requestAnimationFrame(step);
+      }
+      lastTips=tips;
+      const scene=snapshot['page:vinylPage'];
+      state.pageMotion.refresh(scene);
+      scheduleGlass();
+      const view=scene?.classicModeTab==='comment' || scene?.wheeling ? 'comment' : 'song';
+      if(scene && page.dataset.hlScene!==view) page.dataset.hlScene=view;
+      state.volume.refresh(playing.playingVolume);
+      updateCoverPlayback(state,playing.playingState);
+      const mode=playing.playingMode;
+      if(last===mode) return;
+      last=mode;
+      shuffle.title=mode==='playRandom'?'关闭随机播放':'随机播放';
+      repeat.title=({playCycle:'切换为单曲循环',playOneCycle:'关闭循环'})[mode]||'列表循环';
+      for(const b of [shuffle,repeat]) b.setAttribute('aria-label',b.title);
+      shuffle.setAttribute('aria-pressed',String(mode==='playRandom'));
+      repeat.setAttribute('aria-pressed',String(mode==='playCycle'||mode==='playOneCycle'));
+      repeat.toggleAttribute('data-single',mode==='playOneCycle');
+    }
+    middle.prepend(shuffle);middle.append(repeat);
+    middle.toggleAttribute('data-hl-modes',true);
+    state.unsubscribe=store.subscribe(refresh);refresh();
+  }
+  // ============ 玻璃视图键 ============
+  // 队列键开关网易云播放列表侧栏，歌词键开关歌词栏。侧栏打开时队列键高亮。
+  const queueOpen = () => Boolean(document.querySelector('#page_pc_playlist'));
+  function closeQueue() {
+    // 侧栏组件的 onCancel 走网易云自己的关闭流程，保留动画与状态同步。
+    const sheet=document.querySelector('#page_pc_playlist');
+    const key=sheet && Object.keys(sheet).find(k=>k.startsWith('__reactFiber')||k.startsWith('__reactInternal'));
+    for(let f=key && sheet[key];f;f=f.return) {
+      const props=f.memoizedProps;
+      if(typeof props?.onCancel==='function' && typeof props.onClose==='function') { props.onCancel(); return; }
+    }
+  }
+  function syncTranslation(state,snapshot) {
+    const button=state.views?.translation;
+    if(!button) return;
+    const available=Boolean(snapshot?.['async:lyric']?.tlyricLines?.length);
+    const pressed=String(available && snapshot.setting?.lyricMode==='translate');
+    if(button.disabled===!available && button.getAttribute('aria-pressed')===pressed) return;
+    button.disabled=!available;
+    button.setAttribute('aria-pressed',pressed);
+    button.title=available ? (pressed==='true'?'隐藏歌词翻译':'显示歌词翻译') : '此歌曲暂无翻译';
+  }
+  function selectView(state,view) {
+    const {lyrics,queue}=state.views;
+    if(state.page.dataset.hlView===view && lyrics.hasAttribute('aria-pressed')) return;
+    state.page.dataset.hlView=view;
+    for(const [button,selected,on,off] of [[lyrics,view==='lyrics','隐藏歌词','显示歌词'],[queue,view==='queue','关闭播放列表','播放列表']]) {
+      button.setAttribute('aria-pressed',String(selected));
+      button.title=selected?on:off;
+      button.setAttribute('aria-label',button.title);
+    }
+  }
+  function refreshViews(state) {
+    if(!state.views || !state.page) return;
+    selectView(state,queueOpen()?'queue':lyricsShown?'lyrics':'none');
+    syncTranslation(state,state.store?.getState());
+    // 缩放期间不读几何。停稳后 refreshSizes 再走一遍。
+    if(!resizing) { placeQueueFrame(state); placeVolume(state); alignQueueAnchor(state); }
+    reportGlass();
+  }
+  function placeQueueFrame(state) {
+    // 侧栏挂在 body 下。按右栏（标签与歌词）实际矩形写入几何，宽窄布局通用。
+    const column=state.page?.querySelector('[data-hl-layout] [class^="TrackDisplayContainer_"]');
+    const shown=state.page?.dataset.hlPlayer && column?.offsetWidth;
+    document.body.toggleAttribute('data-hl-queue-frame',Boolean(shown));
+    if(!shown) return;
+    const r=column.getBoundingClientRect(),inset=state.views.group.getBoundingClientRect();
+    const bottom=Math.min(r.bottom,inset.top-12);
+    for(const [key,value] of [['left',r.left],['top',r.top],['width',r.width],['height',bottom-r.top]]) {
+      const text=Math.round(value)+'px';
+      if(document.body.style.getPropertyValue('--hl-queue-'+key)!==text) document.body.style.setProperty('--hl-queue-'+key,text);
+    }
+  }
+  function placeVolume(state) {
+    // 播放键中心到音量条中心，等于播放键中心到进度条中心。
+    const footer=state.footer,play=footer?.querySelector('.middle .play-btn'),rail=footer?.querySelector('.slider-vinyl,[class*="slider"]');
+    if(!play?.offsetWidth || !rail?.offsetWidth) return;
+    const f=footer.getBoundingClientRect(),p=play.getBoundingClientRect(),r=rail.getBoundingClientRect();
+    const playCenter=p.top+p.height/2,railCenter=r.top+r.height/2;
+    // 页脚可能带平移，左右边距取相对差值。
+    for(const [key,value] of [['top',2*playCenter-railCenter-f.top],['left',r.left-f.left],['right',f.right-r.right]]) {
+      const text=Math.round(value)+'px';
+      if(footer.style.getPropertyValue('--hl-volume-'+key)!==text) footer.style.setProperty('--hl-volume-'+key,text);
+    }
+  }
+  function alignQueueAnchor(state) {
+    // 页脚与页面容器都带变换，fixed 的参照随之改变。按实测差值平移，不依赖参照系。
+    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > [data-testid="tid_playbar_playlist_btn"]');
+    const target=state.views?.queue;
+    if(!anchor || !target?.isConnected || !target.offsetWidth) return;
+    const [x,y]=[...(anchor.style.translate||'').split(' ').map(v=>parseFloat(v)||0),0,0];
+    const a=anchor.getBoundingClientRect(),t=target.getBoundingClientRect();
+    const dx=x+t.left-a.left,dy=y+t.top-a.top;
+    if(Math.abs(dx-x)>.5 || Math.abs(dy-y)>.5) anchor.style.translate=dx+'px '+dy+'px';
+  }
+  function placeQueueBubble(state) {
+    // 原生气泡按 topLeft 弹出，右侧溢出时错翻到下方。改为 topRight，箭头指向队列键。
+    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > [data-testid="tid_playbar_playlist_btn"]');
+    const target=state.views?.queue;
+    if(!anchor || !target?.offsetWidth) return;
+    const a=anchor.getBoundingClientRect(),t=target.getBoundingClientRect();
+    for(const portal of document.querySelectorAll('[class*="TooltipWrapper_"]')) {
+      const bubble=portal.querySelector(':scope > [x-placement]');
+      const left=parseFloat(portal.style.left);
+      // 已校正的气泡左缘远离锚点。网易云重新定位时会回到锚点，此处再次校正。
+      if(!bubble || Math.abs(left-a.left)>4) continue;
+      // 弹出动画带缩放。offset 尺寸不受变换影响，尚未排版时下一帧再试。
+      const width=bubble.offsetWidth,height=bubble.offsetHeight;
+      if(!width) continue;
+      portal.style.left=(t.right-width)+'px';
+      portal.style.top=(t.top-height-18)+'px';
+      portal.style.transform='none';
+      bubble.setAttribute('x-placement','topRight');
+      bubble.style.transformOrigin='100% 100%';
+    }
+  }
+  // ============ 原生玻璃 ============
+  // glass-controls 在主窗上方绘制标签与「更多」系统菜单。网页只上报锚点和状态，并执行回传的点击。
+  // 视图键由网页绘制：悬浮窗跨进程跟随主窗，缩放时必然落后一帧。
+  // apply-fonts.mjs 注册绑定 hlGlassState，并在悬浮窗就绪或退出时调用 __hlGlass。
+  const GLASS_TAB_LIFT=38; // 宽窗标签中心由 88 上移到 50，与网易云标题栏右侧控件同行。
+  let glassOn=false,glassSent='',glassFrame=0,resizing=false,resizeTimer=0;
+  function reportGlass() {
+    if(typeof window.hlGlassState!=='function') return;
+    let message={shown:false,viewport:[innerWidth,innerHeight]};
+    for(const [layout,state] of mounts) {
+      const page=state.page,tabs=layout.querySelector('[class^="TrackDisplayContainer_"] > .tab-group');
+      if(!glassOn || !layout.isConnected || !page?.dataset.hlPlayer || !tabs) continue;
+      // 播放页滑入、滑出或进入评论时隐藏悬浮窗。
+      const settled=Math.abs(page.getBoundingClientRect().top)<1;
+      const shown=document.visibilityState==='visible' && layout.clientWidth>0 && settled && page.dataset.hlScene!=='comment';
+      message={shown,viewport:[innerWidth,innerHeight]};
+      // 歌词栏让位给播放列表或整体隐藏时，标签随之隐藏。
+      const items=[...tabs.children],t=tabs.getBoundingClientRect();
+      if(page.dataset.hlView==='lyrics') message.tabs={x:Math.round(t.left),cy:Math.round(t.top+t.height/2-GLASS_TAB_LIFT),
+        items:items.map(item=>item.textContent.trim()),selected:Math.max(0,items.findIndex(item=>item.classList.contains('active')))};
+      break;
+    }
+    const text=JSON.stringify(message);
+    if(text===glassSent) return;
+    glassSent=text;
+    window.hlGlassState(text);
+  }
+  function scheduleGlass() {
+    // 缩放期间标签隐藏，不逐帧测量。停稳后 refreshSizes 经 refreshViews 补报。
+    if(resizing) return;
+    if(!glassFrame) glassFrame=requestAnimationFrame(()=>{glassFrame=0;reportGlass();});
+  }
+  window.__hlGlass=on=>{
+    glassOn=Boolean(on);
+    document.documentElement.toggleAttribute('data-hl-glass',glassOn);
+    glassSent='';
+    reportGlass();
+  };
+  // 系统菜单按网页菜单的按钮与分隔线生成。选中项按序号回到对应按钮执行，两套菜单共用一份动作。
+  let menuItems=[];
+  function openNativeMenu(details,summary,list) {
+    if(!glassOn || typeof window.hlGlassState!=='function') return false;
+    details.ontoggle?.();
+    menuItems=[...list.children];
+    const r=summary.getBoundingClientRect();
+    const items=menuItems.map(item=>item.tagName==='HR' ? {separator:true} :
+      {title:item.textContent,checked:item.getAttribute('aria-checked')==='true'});
+    window.hlGlassState(JSON.stringify({menu:{x:Math.round(r.left),y:Math.round(r.bottom+6),items}}));
+    return true;
+  }
+  window.__hlGlassTap=text=>{
+    const {tap,index}=JSON.parse(text);
+    if(tap==='menu') { menuItems[index]?.click(); return; }
+    for(const [layout,state] of mounts) {
+      if(!layout.isConnected || !state.views) continue;
+      if(tap==='tab') layout.querySelector('[class^="TrackDisplayContainer_"] > .tab-group')?.children[index]?.click();
+      break;
+    }
+    setTimeout(reportGlass,60);
+  };
+  for(const type of ['resize','visibilitychange']) (type==='resize'?window:document).addEventListener(type,scheduleGlass);
+  // 播放页滑入与评论切换由 CSS 过渡完成。过渡结束后上报最终位置。
+  for(const type of ['transitionend','animationend']) document.addEventListener(type,scheduleGlass,{capture:true,passive:true});
+  function refreshAllViews() { for(const item of mounts.values()) refreshViews(item); }
+  function mountViews(layout,state) {
+    if(!state.views) {
+      const group=document.createElement('div');
+      group.className='hl-view-controls';
+      group.setAttribute('role','group');
+      group.setAttribute('aria-label','歌词与播放页视图');
+      const single=document.createElement('div'),pair=document.createElement('div');
+      single.className='hl-view-glass';pair.className='hl-view-glass hl-views';
+      const translation=document.createElement('button');
+      translation.className='hl-translation';translation.type='button';
+      translation.setAttribute('aria-label','歌词翻译');
+      // 侧栏监听外部按下事件。切换译文时保留当前视图。
+      translation.onmousedown=event=>event.stopPropagation();
+      translation.onclick=()=>{
+        const snapshot=state.store?.getState();
+        if(!snapshot?.['async:lyric']?.tlyricLines?.length) return;
+        state.store.dispatch({type:'setting/changeLyricMode',payload:{type:'translate',checked:snapshot.setting.lyricMode!=='translate'}});
+      };
+      const lyrics=document.createElement('button'),queue=document.createElement('button');
+      lyrics.type=queue.type='button';
+      lyrics.className='hl-view-lyrics';queue.className='hl-view-queue';
+      // 侧栏在 mousedown 时响应外部点击并关闭。按下前记录状态，避免关闭后又被 click 重开。
+      let wasOpen=false;
+      const press=()=>{wasOpen=queueOpen();};
+      pair.addEventListener('pointerdown',press,true);
+      const hadQueue=event=>event.detail ? wasOpen : queueOpen();
+      queue.onclick=event=>{
+        const closing=hadQueue(event);
+        selectView(state,closing ? (lyricsShown?'lyrics':'none') : 'queue');
+        if(closing) closeQueue();
+        else {
+          document.body.setAttribute('data-hl-queue-pending','');
+          setTimeout(()=>document.body.removeAttribute('data-hl-queue-pending'),1500);
+          (state.page?.querySelector('.page-footer [data-testid="tid_playbar_playlist_btn"]') ||
+            document.querySelector('[data-testid="tid_playbar_playlist_btn"]'))?.click();
+        }
+        // 侧栏先挂空壳再渲染列表。两次刷新覆盖挂载前后。
+        setTimeout(refreshAllViews,60);setTimeout(refreshAllViews,400);
+      };
+      // 两键互斥，逻辑同 Apple Music：队列打开时按歌词键直接切到歌词；否则歌词键开关歌词栏。
+      // 队列键关闭队列后回到打开前的视图。
+      lyrics.onclick=event=>{
+        const closing=hadQueue(event);
+        const next=closing || !lyricsShown;
+        selectView(state,next?'lyrics':'none');
+        if(closing) closeQueue();
+        if(next!==lyricsShown) {
+          lyricsShown=next;
+          try { localStorage.setItem('hl-lyrics',lyricsShown?'on':'off'); } catch {}
+        }
+        setTimeout(refreshAllViews,60);
+      };
+      single.append(translation);pair.append(lyrics,queue);
+      group.append(single,pair);
+      state.views={group,translation,lyrics,queue};
+    }
+    if(state.views.group.parentNode!==layout) layout.append(state.views.group);
+    refreshViews(state);
+  }
+  function mount(layout) {
+    const tabs = layout.querySelector('[class^="TrackDisplayContainer_"] > .tab-group');
+    if (!tabs) return;
+    let state = mounts.get(layout);
+    if (!state) {
+      const art = document.createElement('div');
+      art.className = 'hl-artwork';
+      art.setAttribute('aria-hidden','true');
+      const select = document.createElement('select');
+      select.className = 'hl-layout-select';
+      select.setAttribute('aria-label','播放布局');
+      for (const [name,value] of [['自适应歌词','auto'],['横向歌词','wide'],['纵向歌词','portrait'],['网易云原版','original']]) {
+        select.add(new Option(name,value));
+      }
+      select.onchange = () => {
+        preferred = select.value;
+        try { localStorage.setItem('hl-playback-layout',preferred); } catch {}
+        for (const [element, item] of mounts) sync(element,item.select);
+      };
+      state = {art,select,page:layout.closest('[class^="VinylPageContainer_"]')};
+      mounts.set(layout,state);
+    }
+    if (state.art.parentNode !== layout) layout.insertBefore(state.art,layout.querySelector(':scope > .display'));
+    if (state.select.parentNode !== tabs.parentNode) tabs.after(state.select);
+    mountControls(layout,state);
+    mountViews(layout,state);
+    sync(layout,state.select);
+  }
+  function scan() {
+    for (const [layout,item] of mounts) {
+      if (layout.isConnected) continue;
+      item.unsubscribe?.();
+      item.pageMotion?.dispose();
+      item.railKeeper?.dispose();
+      item.likeObserver?.disconnect();
+      item.volume?.group.remove();
+      item.page?.removeAttribute('data-hl-player');
+      item.page?.removeAttribute('data-hl-scene');
+      item.page?.removeAttribute('data-hl-view');
+      document.body.removeAttribute('data-hl-queue-frame');
+      item.views?.group.remove();
+      clearTimeout(item.swap);
+      item.turn?.cancel();
+      mounts.delete(layout);
+    }
+    document.querySelectorAll(layoutSelector).forEach(mount);
+  }
+  let scheduled = false;
+  const observer = new MutationObserver(records => {
+    if (scheduled || !records.some(r => r.type === 'attributes' ? (r.target.closest('.vinyl') || r.target.matches('.page-footer #page_pc_mini_bar')) :
+      [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1 &&
+        (n.matches(layoutSelector + ',.tab-group,.vinyl,.vinyl img,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist') || n.querySelector(layoutSelector + ',.tab-group,.page-footer,.middle,#page_pc_playlist'))))) return;
+    scheduled = true;
+    requestAnimationFrame(() => { scheduled = false; scan(); });
+  });
+  observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset','data-log']});
+  function refreshSizes() {
+    for(const [layout,state] of mounts) if(layout.isConnected) { sync(layout,state.select); refreshViews(state); }
+  }
+  wideWindow.addEventListener('change',refreshSizes);
+  // CSS 随窗口逐帧排版。拖动期间不读几何，停稳后才重排控件并按最终尺寸申请高清封面。
+  window.addEventListener('resize',()=>{
+    // 悬浮标签跨进程跟随，缩放时必然落后。开始缩放即隐藏，停稳后按新锚点恢复。
+    if(!resizing && glassOn && typeof window.hlGlassState==='function') {
+      glassSent=JSON.stringify({shown:false,viewport:[innerWidth,innerHeight]});
+      window.hlGlassState(glassSent);
+    }
+    resizing=true;
+    clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(()=>{resizing=false;refreshSizes();},150);
+  },true);
+  document.addEventListener('load', e => {
+    const layout = e.target.closest?.('.vinyl')?.closest(layoutSelector);
+    if (layout && mounts.has(layout)) sync(layout,mounts.get(layout).select);
+  },true);
+  // 页脚可晚于播放详情挂载，也可在原节点内被 React 重建。
+  setInterval(()=>{
+    for(const [layout,state] of mounts) {
+      if(!resizing && layout.isConnected && layout.clientWidth) { mountControls(layout,state); refreshViews(state); }
+    }
+  },800);
+  scan();
+  // 页面重载后由此握手。apply-fonts.mjs 收到后按悬浮窗状态回调 __hlGlass。
+  if(typeof window.hlGlassState==='function') window.hlGlassState('{"hello":true}');
+}

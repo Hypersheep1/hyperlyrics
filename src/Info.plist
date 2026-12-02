@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+[INPUT]: LaunchServices 读取应用标识和可执行文件名。
+[OUTPUT]: 注册 HyperLyrics 启动器。
+[POS]: 绑定 MacOS/launch。
+[PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>io.github.hypersheep1.hyperlyrics</string>
+  <key>CFBundleName</key><string>HyperLyrics</string>
+  <key>CFBundleDisplayName</key><string>HyperLyrics</string>
+  <key>CFBundleExecutable</key><string>launch</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>1.1.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>

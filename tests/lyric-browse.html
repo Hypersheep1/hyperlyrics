@@ -1,0 +1,156 @@
+<!doctype html>
+<!--
+  [INPUT]: 从 src/lyric-motion.mjs 加载播放页使用的歌词渲染器。
+  [OUTPUT]: 浏览器逐帧检查停滚时间、可见行连续性及最终播放位置。
+  [POS]: 在独立文档中冻结播放时钟，重放两个方向的滚轮手势与歌曲页的冒泡监听。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>歌词浏览回位回归</title>
+<pre id="result">正在检查上下滚动及回位…</pre>
+<script type="module">
+import { installLyricMotion } from '../src/lyric-motion.mjs';
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function browse(distance) {
+  const frame = document.createElement('iframe');
+  frame.width = 320;
+  frame.height = 520;
+  document.body.append(frame);
+  try {
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    doc.body.innerHTML = `<style>
+      body {margin:0}
+      .area {height:490px}
+      .fixture {--hl-size:22px!important}
+      .fixture .hl-stage {inset:0!important}
+    </style><main class="VinylPageContainer_test">
+      <div class="fixture" data-hl-layout="wide"><div class="area lyric-mode"><ul class="lyric"></ul></div></div>
+      <div class="page-footer"><div class="slider-vinyl"><input type="range" max="480" value="240"></div></div>
+    </main>`;
+    const list = doc.querySelector('ul');
+    for (let i = 0; i < 120; i++) {
+      const line = doc.createElement('li');
+      line.className = 'line';
+      line.dataset.time = i * 4;
+      const p = doc.createElement('p');
+      p.textContent = i % 3 ? `第 ${i} 行` : `第 ${i} 行较长，用于覆盖同一歌词列中有不同换行高度的情况`;
+      line.append(p);
+      list.append(line);
+    }
+    const range = doc.querySelector('input');
+    let seeks = 0;
+    const playing = {playingState:1, resourceTrackId:'fixture'};
+    list.__reactFiberFixture = {memoizedProps:{store:{
+      getState:() => ({playing}),
+      dispatch(action) {
+        if (action.type === 'playing/setPlayingPosition') {range.value = action.payload.duration; seeks++;}
+      }
+    }}};
+    win.Function('location', '(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
+    const paint = () => new Promise(resolve => win.requestAnimationFrame(resolve));
+    await paint();
+    await paint();
+    const stage = doc.querySelector('.hl-stage');
+    const active = () => stage.querySelector('[aria-current="true"]')?.dataset.time;
+    const reduced = win.matchMedia('(prefers-reduced-motion:reduce)').matches;
+    check(active() === '240', '未挂载当前播放行');
+
+    function sample() {
+      const viewport = stage.getBoundingClientRect();
+      const shifts = [];
+      let previousBottom = -Infinity;
+      for (const row of stage.querySelectorAll('.hl-line:not(.hl-offscreen)')) {
+        const box = row.getBoundingClientRect();
+        if (box.bottom <= viewport.top || box.top >= viewport.bottom) continue;
+        check(box.top >= previousBottom - 1, '回位时相邻行发生重叠');
+        previousBottom = box.bottom;
+        shifts.push(box.top - viewport.top - row.offsetTop);
+      }
+      check(shifts.length > 0, '回位时出现空白视区');
+      check(Math.max(...shifts) - Math.min(...shifts) <= 2, '行间距在回位时改变');
+      return {shift:shifts[0], opacity:Number(win.getComputedStyle(stage).opacity)};
+    }
+
+    const initial = sample();
+    const nowPlaying = stage.querySelector('[aria-current="true"]');
+    const anchor = nowPlaying.getBoundingClientRect().top + nowPlaying.offsetHeight / 2;
+    let pageWheels = 0;
+    doc.querySelector('main').addEventListener('wheel', () => {pageWheels++;});
+    const wheel = deltaY => stage.dispatchEvent(new win.WheelEvent('wheel', {deltaY, bubbles:true, cancelable:true}));
+    wheel(distance / 2);
+    // 第二次输入重设计时。先停顿一小段，才能识别按首次滚动计时的回归。
+    await new Promise(resolve => setTimeout(resolve, 300));
+    wheel(distance / 2);
+    const lastWheel = win.performance.now();
+    const held = sample();
+    check(Math.abs(initial.shift - held.shift - distance) <= 2, '滚轮未到达预定位置');
+    let previous = held, onset, visibleTravel = 0;
+    while (win.performance.now() - lastWheel < 2700) {
+      await paint();
+      const time = win.performance.now() - lastWheel, current = sample();
+      if (Math.abs(current.shift - held.shift) > 2 || current.opacity < .98) onset ??= time;
+      if (!reduced && Math.min(previous.opacity, current.opacity) > .18) {
+        const step = (current.shift - previous.shift) * Math.sign(distance);
+        check(step >= -1 && step < stage.clientHeight / 2, '可见歌词反向移动或瞬移');
+        visibleTravel += Math.max(0, step);
+      }
+      previous = current;
+    }
+    check(pageWheels === 0, '歌曲页收到已由歌词消费的滚轮手势');
+    if (!reduced) check(visibleTravel >= 16, '回位没有向当前行滑动的可见动画');
+    check(onset >= 1480 && onset < 1800, '未在最后一次滚动后 1.5 秒开始回位');
+    check(Math.abs(previous.shift - initial.shift) <= 2 && previous.opacity === 1, '未回到原播放位置');
+    check(active() === '240' && doc.querySelector('input').value === '240', '浏览改变了播放行或进度');
+    if (Math.abs(distance) < stage.clientHeight) {
+      wheel(distance);
+      // 选择与浏览方向相反的一行。播放行号与屏上滑动方向在这里相反。
+      const direction = -Math.sign(distance);
+      const target = [...stage.querySelectorAll('.hl-line:not(.hl-offscreen)')].find(button => {
+        const delta = (button.getBoundingClientRect().top + button.offsetHeight / 2 - anchor) * direction;
+        return delta > 50 && delta < 150;
+      });
+      check(target, '视区缺少可点击的目标行');
+      target.click();
+      check(seeks === 1 && range.value === target.dataset.time, '点击歌词没有准确提交一次定位');
+      if (!reduced) {
+        const delay = button => button.getAnimations().find(a => a.id === 'hl-lyric-seek')?.effect.getTiming().delay;
+        const before = delay(target.previousElementSibling), after = delay(target.nextElementSibling);
+        check((after - before) * direction > 0, '点击动画的传播方向与屏上位移相反');
+      }
+    }
+    if (distance === 2050) {
+      // 原生行顺序可与时间顺序不同。同一时刻使用列表中靠后的行。
+      list.children[8].dataset.time = '244';
+      list.children[67].dataset.time = '244';
+      range.value = '244';
+      const end = win.performance.now() + 1000;
+      while (win.performance.now() < end && !stage.querySelectorAll('.hl-line')[67].matches('[aria-current="true"]')) {
+        await paint();
+      }
+      check(stage.querySelectorAll('.hl-line')[67].matches('[aria-current="true"]'), '乱序或同一时刻的歌词选中了错误行');
+    }
+    return `${distance} 像素，${Math.round(onset)} 毫秒开始回位`;
+  } finally {
+    frame.remove();
+  }
+}
+
+const output = document.querySelector('#result');
+try {
+  const results = [];
+  for (const sign of [-1, 1]) {
+    results.push(...await Promise.all([browse(sign * 320), browse(sign * 2050)]));
+  }
+  output.textContent = results.join('\n');
+  output.dataset.status = 'passed';
+} catch (error) {
+  output.textContent = error.message;
+  output.dataset.status = 'failed';
+}
+</script>
+</html>
