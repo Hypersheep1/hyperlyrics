@@ -1,6 +1,7 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
- * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。向监听器报告已接管的 PID。
+ *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
+ * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。向监听器报告已接管的 PID。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           先装入播放控件和歌词，再启用依赖播放时钟的背景。
  * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
@@ -19,13 +20,23 @@ import { startGlass } from './glass-bridge.mjs';
 import { startUpdateBridge } from './update-bridge.mjs';
 import { installUpdateNotice } from './update-notice.mjs';
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
+// ============ 官方客户端路径 ============
+// 宗卷不区分大小写。App Store 新装的目录是 NeteaseMusic.app，较早的安装是 NetEaseMusic.app。
+// ps 与 LaunchServices 报告磁盘上的拼写，所以先还原成磁盘拼写再逐字比较。
+export function officialPaths(app = '/Applications/NetEaseMusic.app') {
+  const real = path => { try { return realpathSync.native(path); } catch { return path; } };
+  const root = real(app);
+  return { app: root, executable: real(root + '/Contents/MacOS/NeteaseMusic') };
+}
+
 const run = promisify(execFile);
 const address = '127.0.0.1';
-const app = '/Applications/NetEaseMusic.app';
+const { app, executable } = officialPaths();
 const bundleId = 'com.netease.163music';
 const testedHosts = new Set(['3.1.12']);
 const report = message => console.error(new Date().toISOString(),message);
@@ -37,7 +48,7 @@ async function officialPID(quitPID = 0) {
     let pid = 0;
     for (let i = 0; i < running.count; i++) {
       const entry = running.objectAtIndex(i);
-      if (ObjC.unwrap(entry.bundleURL.path) !== '${app}') continue;
+      if (ObjC.unwrap(entry.bundleURL.URLByResolvingSymlinksInPath.path) !== ${JSON.stringify(app)}) continue;
       pid = Number(entry.processIdentifier);
       if (pid === ${quitPID} && !entry.terminate) pid = -pid;
       break;
@@ -49,7 +60,6 @@ async function officialPID(quitPID = 0) {
 }
 
 async function playerArguments(pid) {
-  const executable = app + '/Contents/MacOS/NeteaseMusic';
   try {
     const { stdout } = await run('/bin/ps', ['-ww', '-p', String(pid), '-o', 'command=']);
     const command = stdout.trim();
@@ -103,7 +113,11 @@ async function selectPlayer(watchPID, existing) {
   const current = watchPID || await officialPID();
   if (current) {
     const args = await playerArguments(current);
-    if (args === null) return null;
+    if (args === null) {
+      // 监听器已核对应用标识和目录。命令行仍对不上时写入日志，不静默退出。
+      if (watchPID && alive(current)) report('网易云主进程的启动路径不是 ' + executable + '，已跳过接管。');
+      return null;
+    }
     const port = localPort(args);
     if (port) return { pid: current, port };
     if (existing || /(?:^|\s)--remote-debugging-(?:address|port|pipe)\b/.test(args)) return null;
