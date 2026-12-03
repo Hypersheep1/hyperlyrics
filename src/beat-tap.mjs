@@ -106,8 +106,8 @@ export function createBeatTap() {
 
   function read(now) {
     if (!active || !followScore(now)) return reading;
-    // 中心与外圈合计传播一秒。着色器最多接收四拍。
-    while (impacts.length && (impacts.length > 4 || now - impacts[0].at >= 1000)) impacts.shift();
+    // 背景每拍起伏 0.62 秒，与 backdrop.mjs 的着色器一致。着色器最多接收四拍。
+    while (impacts.length && (impacts.length > 4 || now - impacts[0].at >= 620)) impacts.shift();
     waves.fill(0);
     for (let i = 0; i < impacts.length; i++) {
       waves[i*2] = (now - impacts[i].at) / 1000;

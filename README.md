@@ -3,7 +3,7 @@
 为 macOS 网易云音乐提供逐词歌词、流动的专辑色背景和响应式播放控件。播放页的视觉与动效参考 Apple Music，音乐由网易云官方客户端播放。
 
 - 将网易云的全局界面字体换成系统字体：中文使用苹方，西文和数字使用 SF Pro。有逐词时间的歌曲随演唱点亮。短词随演唱略微抬起，亮色连续扫过笔画。拖长的重音会从词首到词尾依次舒展、发光、回落。自然换到下一句时，整行上移并轻轻回弹。
-- 封面随暂停和切歌缩放，背景从专辑封面取色。有网易云节拍标记时，涟漪会从画面中心传向四周。相邻色块向不同方向弹动，上一拍的外圈和下一拍的内圈可以同时出现。鼓点保留背景原有的明度。
+- 封面随暂停和切歌缩放，背景从专辑封面取色。有网易云节拍标记时，背景随每一拍轻轻起伏，像一颗乒乓球落在膜上：微微下沉再弹回，约 0.6 秒内停稳。鼓点保留背景原有的明度。
 - 播放时，进度条在网易云的两次时间更新之间连续前进。暂停时停住，拖动时跟手。即使歌词、进度条和顶部标签先后载入，点击右侧歌词也能直接定位。播放栏与歌曲页一起滚入评论区，收藏星标与网易云「我喜欢的音乐」同步。
 
 <img width="1168" height="864" alt="宽窗播放页：左侧为 NewJeans《Attention》的封面、进度条与播放控件，右侧为正在演唱的歌词，相邻行渐进模糊，右下角为翻译、歌词和播放列表按钮" src="https://github.com/user-attachments/assets/b41b04ad-9257-44db-a38f-6820bbf36a87" />
@@ -14,7 +14,7 @@
 
 - macOS 14 或更高版本，Apple Silicon 或 Intel 芯片均可。
 - 官方网易云音乐已安装在 `/Applications/NetEaseMusic.app`。
-- 从 [Releases](https://github.com/Hypersheep1/hyperlyrics/releases/latest) 下载 `HyperLyrics-1.0.1-macOS-universal.zip`，也可以直接[下载 v1.0.1 发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.0.1/HyperLyrics-1.0.1-macOS-universal.zip)。不要使用仓库页面绿色按钮中的「Download ZIP」，那是源码，不含 `HyperLyrics.app`。
+- 从 [Releases](https://github.com/Hypersheep1/hyperlyrics/releases/latest) 下载 `HyperLyrics-1.0.2-macOS-universal.zip`，也可以直接[下载 v1.0.2 发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.0.2/HyperLyrics-1.0.2-macOS-universal.zip)。不要使用仓库页面绿色按钮中的「Download ZIP」，那是源码，不含 `HyperLyrics.app`。
 - 在「访达」中双击 ZIP 解压。确认解压文件夹中有 `HyperLyrics.app`、`一键部署.command` 和 `一键卸载.command`。
 - （可选）校验下载文件：在「终端」输入 `shasum -a 256 `（末尾留一个空格），把 ZIP 拖进窗口，按回车。输出应与 Releases 页面上 `.sha256` 文件的内容一致。
 
@@ -58,7 +58,7 @@
 3. 把解压文件夹拖进终端窗口，按回车。完整命令类似：
 
    ```sh
-   xattr -dr com.apple.quarantine ~/Downloads/HyperLyrics-1.0.1-macOS-universal
+   xattr -dr com.apple.quarantine ~/Downloads/HyperLyrics-1.0.2-macOS-universal
    ```
 
 4. 重新双击 **一键部署.command**。
