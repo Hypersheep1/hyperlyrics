@@ -16,7 +16,8 @@ for (const delayed of [false,true]) {
     const window = {__neteaseTypography:true,__hlResizeGuard:true,hlModuleFailed:m=>messages.push(m)};
     const document = {
       head:{},body:delayed ? null : {},
-      addEventListener(type,cb) { assert.equal(type,'DOMContentLoaded'); mounted.push(cb); },
+      // 版本行模块在文档上监听点击。这里只记录延迟挂载的回调。
+      addEventListener(type,cb) { if (type === 'DOMContentLoaded') mounted.push(cb); },
       getElementById(id) {
         visited.push(id);
         if (id === 'hl-playback-style') throw Error('test');

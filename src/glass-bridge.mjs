@@ -1,15 +1,16 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供网易云 PID 和已注入的页面连接。
- * [OUTPUT]: startGlass(pid) 返回 connect 和 stop。打开系统菜单时交换请求和选择。
- * [POS]: 按请求序号将结果返回发起页面。助手不可用时使用网页菜单。
+ * [OUTPUT]: startGlass(pid) 返回 connect 和 stop。打开系统菜单时交换请求和选择。command 向页面发送不等待回复的 CDP 指令。
+ * [POS]: 按请求序号将结果返回发起页面。助手不可用时使用网页菜单。update-bridge.mjs 共用同一指令序号。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+// 序号从 1e6 起，不与 apply-fonts.mjs 等待回复的指令冲突。
 let serial = 1e6;
-function command(socket, method, params) {
+export function command(socket, method, params) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: ++serial, method, params }));
 }
 function call(socket, expression) {

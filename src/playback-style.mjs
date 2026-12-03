@@ -1,7 +1,7 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
  * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。
- * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。
+ * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function playbackStyle({ miniIcon, transport, speakers }) {
@@ -140,6 +140,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     .hl-actions section button {display:block;position:relative;padding:4px 16px 4px 26px;width:100%;border:0;color:white;text-align:left;
       background:transparent;font:400 13px/16px system-ui;border-radius:6px;cursor:pointer;}
     .hl-actions section button:is(:hover,:focus-visible) {background:#ffffff22;}
+    .hl-actions section button:disabled {opacity:.55;background:none;cursor:default;}
     .hl-actions section hr {border:0;height:1px;margin:5px 10px;background:#ffffff26;}
     .hl-actions section [aria-checked="true"]::before {content:"✓";position:absolute;left:10px;}
     /* 歌词布局改在「更多」菜单中选择。原版布局没有该菜单，下拉框只在原版布局中显示，供切回。 */
@@ -156,9 +157,11 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     .hl-mode::after {--hl-symbol:4;width:clamp(17px,3vh,25px);height:clamp(17px,3vh,25px);}
     .hl-mode.hl-repeat::after {--hl-symbol:5;width:clamp(17px,2.8vh,24px);height:clamp(17px,2.8vh,24px);}
     .hl-mode.hl-repeat[data-single]::after {--hl-symbol:6;}
+    /* 右上角模式键与顶部标签一样靠近才显示，离开 0.7 秒后淡出。模式弹窗打开期间保持可见。 */
     [class^="VinylPageContainer_"][data-hl-player] .page-header .right.draggable {
-      opacity:0;transition:opacity .2s;}
-    [class^="VinylPageContainer_"][data-hl-player] .page-header:is(:hover,:focus-within) .right.draggable {opacity:1;}
+      opacity:0;transition:opacity .16s ease .7s;}
+    [class^="VinylPageContainer_"][data-hl-player] .page-header .right.draggable:is([data-hl-near],:hover,:has(:focus-visible),:has([aria-expanded="true"])) {
+      opacity:1;transition:opacity .22s ease;}
     [class^="VinylPageContainer_"][data-hl-player="portrait"] .vinyl-page-bar-wrapper>.middle {
       grid-template-columns:repeat(3,minmax(0,1fr));width:min(100%,42.5vh);height:25.2vh!important;align-items:center; }
     [class^="VinylPageContainer_"][data-hl-player="portrait"] .middle :is(.hl-mode,[data-testid="tid_playmode_btn"]) {display:none!important;}
@@ -274,7 +277,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       clip-path:polygon(0 0,100% 0,100% var(--hl-gap-top),var(--hl-tabs-left,0px) var(--hl-gap-top),
         var(--hl-tabs-left,0px) var(--hl-gap-bottom),var(--hl-tabs-right,0px) var(--hl-gap-bottom),
         var(--hl-tabs-right,0px) var(--hl-gap-top),100% var(--hl-gap-top),100% 100%,0 100%);}
-    /* 标签直接占用网易云的顶行，指针离开 0.7 秒后淡出。 */
+    /* 标签直接占用网易云的顶行。playback.mjs 在指针靠近时写入 data-hl-near，离开 0.7 秒后淡出。 */
     [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group {
       grid-column:1;grid-row:1;justify-self:start;max-width:100%;box-sizing:border-box;align-items:center;
       z-index:2;top:-38px;gap:0;margin:0;padding:3px;list-style:none;opacity:0;
@@ -299,7 +302,8 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     [data-hl-player="portrait"] .page-footer :is(button,.slider-vinyl,.hl-volume) {pointer-events:auto;}
     @media(prefers-reduced-motion:reduce) {
       [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group,
-      [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::after {transition:none;}}
+      [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::after,
+      [class^="VinylPageContainer_"][data-hl-player] .page-header .right.draggable {transition:none;}}
 
     /* ============ 右栏视图 ============ */
     /* data-hl-view：lyrics 显示歌词，queue 在右栏显示播放列表，none 时左栏整体滑到中央。 */

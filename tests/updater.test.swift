@@ -1,0 +1,111 @@
+/**
+ * [INPUT]: src/updater.swift。ditto 与 codesign 生成临时的签名应用和发布包。假传输层按地址返回本地数据。
+ * [OUTPUT]: 验证暂存、原子替换、校验和不符、标识不符、同版本、HTTP 地址与部署锁占用。失败时以非零状态退出。
+ * [POS]: build.zsh 在编译助手前运行。不联网，只写临时目录。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import Foundation
+import CryptoKit
+
+let fm = FileManager.default
+let sandbox = fm.temporaryDirectory.appendingPathComponent("hl-updater-" + UUID().uuidString, isDirectory: true)
+var failures: [String] = []
+func expect(_ condition: Bool, _ message: String) { if !condition { failures.append(message) } }
+
+struct FakeTransport: ReleaseTransport {
+    var files: [String: Data]
+    func fetch(_ url: URL) throws -> Data {
+        guard let data = files[url.absoluteString] else { throw UpdateFailure("404 " + url.absoluteString) }
+        return data
+    }
+}
+
+// 生成带指定标识和版本的最小签名应用。
+func makeApp(at app: URL, version: String, id: String = Updater.bundleID) throws {
+    let macos = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+    try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+    let info: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "CFBundleExecutable": "watch-player",
+                               "CFBundlePackageType": "APPL"]
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        .write(to: app.appendingPathComponent("Contents/Info.plist"))
+    try fm.copyItem(atPath: "/usr/bin/true", toPath: macos.appendingPathComponent("watch-player").path)
+    try Updater.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
+}
+
+// 返回发布源与资产地址到数据的映射。
+func release(_ version: String, id: String = Updater.bundleID, checksum: String? = nil, scheme: String = "https") throws -> [String: Data] {
+    let folder = sandbox.appendingPathComponent("release-" + UUID().uuidString, isDirectory: true)
+    try makeApp(at: folder.appendingPathComponent("package/MeloLyrics.app"), version: version, id: id)
+    let name = "MeloLyrics-\(version)-macOS-universal.zip", zip = folder.appendingPathComponent(name)
+    try Updater.run("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", folder.appendingPathComponent("package").path, zip.path])
+    let archive = try Data(contentsOf: zip)
+    let hash = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+    let base = scheme + "://example.invalid/v\(version)/"
+    let feed: [String: Any] = ["tag_name": "v" + version, "assets": [
+        ["name": name, "browser_download_url": base + name, "digest": "sha256:" + hash],
+        ["name": name + ".sha256", "browser_download_url": base + name + ".sha256"]]]
+    return [Updater.feed.absoluteString: try JSONSerialization.data(withJSONObject: feed),
+            base + name: archive, base + name + ".sha256": Data(((checksum ?? hash) + "  " + name + "\n").utf8)]
+}
+
+func status(_ updater: Updater) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: Data(contentsOf: updater.statusFile))) as? [String: Any] ?? [:]
+}
+
+func scenario(_ name: String, _ body: (URL) throws -> Void) {
+    let support = sandbox.appendingPathComponent(name, isDirectory: true)
+    do {
+        try makeApp(at: support.appendingPathComponent("MeloLyrics.app"), version: "1.0.3")
+        try body(support.appendingPathComponent("MeloLyrics.app"))
+    } catch { failures.append(name + "：意外错误 \(error)") }
+}
+
+try fm.createDirectory(at: sandbox, withIntermediateDirectories: true)
+
+expect(Updater.newer("1.0.10", than: "1.0.9") && !Updater.newer("1.0.3", than: "1.0.3") && !Updater.newer("1.0.2", than: "1.0.3"),
+       "版本比较没有按数字逐段进行")
+
+scenario("staged") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: try release("1.0.4")))
+    expect(try updater.check() == "1.0.4" && Updater.version(of: updater.staged) == "1.0.4", "新版没有暂存")
+    expect(status(updater)["state"] as? String == "ready" && status(updater)["latest"] as? String == "1.0.4", "暂存后状态不是 ready")
+    expect(Updater.version(of: installed) == "1.0.3", "检查阶段改动了后台副本")
+    expect(try updater.apply() == "1.0.4" && Updater.version(of: installed) == "1.0.4", "空闲时没有替换后台副本")
+    expect(!fm.fileExists(atPath: updater.staged.path), "替换后仍留有旧副本")
+    try Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", installed.path])
+}
+
+scenario("checksum") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: try release("1.0.4", checksum: String(repeating: "0", count: 64))))
+    expect((try? updater.check()) == nil && !fm.fileExists(atPath: updater.staged.path), "校验和不符的发布包被暂存")
+}
+
+scenario("identity") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: try release("1.0.4", id: "com.example.other")))
+    expect((try? updater.check()) == nil && !fm.fileExists(atPath: updater.staged.path), "其他标识的应用被暂存")
+}
+
+scenario("current") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: try release("1.0.3")))
+    expect(try updater.check() == nil && status(updater)["state"] as? String == "current", "同版本没有报告已是最新")
+    expect(try updater.apply() == nil && Updater.version(of: installed) == "1.0.3", "同版本触发了替换")
+}
+
+scenario("insecure") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: try release("1.0.4", scheme: "http")))
+    expect((try? updater.check()) == nil && !fm.fileExists(atPath: updater.staged.path), "HTTP 资产地址被接受")
+}
+
+scenario("locked") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: try release("1.0.4")))
+    try updater.check()
+    let fd = open(installed.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY)
+    defer { close(fd) }
+    expect(flock(fd, LOCK_EX | LOCK_NB) == 0, "测试无法占用部署锁")
+    expect((try? updater.apply()) == nil && Updater.version(of: installed) == "1.0.3", "安装进行中仍替换了后台副本")
+    expect(Updater.version(of: updater.staged) == "1.0.4", "锁冲突后丢失了暂存版")
+}
+
+try? fm.removeItem(at: sandbox)
+if failures.isEmpty { print("updater：版本比较与 6 个场景全部通过") }
+else { FileHandle.standardError.write(Data(("updater 失败：\n" + failures.joined(separator: "\n") + "\n").utf8)); exit(1) }

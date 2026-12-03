@@ -23,7 +23,7 @@ fi
 if (( launch_result != 0 )); then
   /usr/bin/osascript - "$result" <<'APPLESCRIPT'
 on run argv
-  display alert "HyperLyrics" message (item 1 of argv) as warning
+  display alert "MeloLyrics" message (item 1 of argv) as warning
 end run
 APPLESCRIPT
 fi
