@@ -13,7 +13,7 @@
 
 ## 安装
 
-先将官方网易云音乐安装在 `/Applications/NetEaseMusic.app`。下载并完整解压发布包，确认能看到 `HyperLyrics.app`、`一键部署.command` 和 `一键卸载.command`。下面两种安装方式任选一种。[下载 v1.1.6 发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.1.6/HyperLyrics-1.1.6-macOS-universal.zip)
+先将官方网易云音乐安装在 `/Applications/NetEaseMusic.app`。下载并完整解压发布包，确认能看到 `HyperLyrics.app`、`一键部署.command` 和 `一键卸载.command`。下面两种安装方式任选一种。[下载 v1.1.7 发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.1.7/HyperLyrics-1.1.7-macOS-universal.zip)
 
 ### 一键部署
 
@@ -73,3 +73,7 @@ HyperLyrics 在运行中的网易云窗口加载播放页。启动时，它为�
 - **安装或卸载时提示 Dock 入口重复或失效。** 从 Dock 移除多余或失效的固定项，保留一个指向「应用程序」里官方网易云的图标，或暂时全部取消固定，然后重试。
 - **部分歌曲只有整行高亮，或翻译键呈灰色。** 仅有整行时间的歌曲，会按实际行起点整行渐亮、抬升。逐词高亮需要这首歌有逐词时间，翻译键需要网易云提供译文。如果是取词时断网，恢复网络后切到另一首歌再切回来即可重新请求。
 - **试听歌曲点击某句歌词没有跳转。** 歌词定位遵循网易云的试听范围。点击可试听时段内的歌词即可跳转。
+
+## 许可证
+
+Copyright © 2026 Hypersheep1。HyperLyrics 采用 GNU 通用公共许可证第 3 版（`GPL-3.0-only`）。[许可证全文](./LICENSE)
