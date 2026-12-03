@@ -3,6 +3,7 @@
 > L2 | Parent: ../AGENTS.md
 
 - `injection.test.mjs` 用正式页面源码检查两种启动时机的故障隔离、去重和等长样式表更新。
+- `official-paths.test.mjs` 在临时目录模拟 App Store 新装的 NeteaseMusic.app，检查官方目录与主程序还原成磁盘拼写。目录缺失时保留原路径。
 - `update-bridge.test.mjs` 检查包内版本读取、旧副本状态的处理、连接与问候时推送、状态文件替换后推送给所有页面，以及检查请求的转交。
 - `updater.test.swift` 用假传输层和临时签名应用检查版本比较、暂存、原子替换、校验和不符、标识不符、同版本、HTTP 资产地址与部署锁占用。build.zsh 在编译助手前把它与 src/updater.swift 一起编译运行。
 - `lyric-browse.html` 从浏览器加载真实渲染器。检查双向滚动后的回位时机、行序、位移和点击传播方向。另行核对无布局时 10 秒内的唤醒次数，测量自然换行在 200 和 560 毫秒的位移。从仓库根目录提供静态文件后，在前台浏览器打开此页。

@@ -35,6 +35,7 @@ private struct Session: Equatable {
 
 private final class Watcher {
     private let bundleID = "com.netease.163music"
+    // resolvingSymlinksInPath 同时还原磁盘上的大小写。App Store 新装的目录是 NeteaseMusic.app。
     private let player = URL(fileURLWithPath: "/Applications/NetEaseMusic.app").resolvingSymlinksInPath()
     private var node: URL
     private let script: String

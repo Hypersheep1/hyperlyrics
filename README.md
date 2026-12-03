@@ -16,8 +16,8 @@
 ### 准备
 
 - macOS 14 或更高版本，Apple Silicon 或 Intel 芯片均可。
-- 官方网易云音乐已安装在 `/Applications/NetEaseMusic.app`。
-- 从 [Releases](https://github.com/Hypersheep1/melolyrics/releases/latest) 下载 `MeloLyrics-1.0.3-macOS-universal.zip`，也可以直接[下载 v1.0.3 发布包](https://github.com/Hypersheep1/melolyrics/releases/download/v1.0.3/MeloLyrics-1.0.3-macOS-universal.zip)。不要使用仓库页面绿色按钮中的「Download ZIP」，那是源码，不含 `MeloLyrics.app`。
+- 官方网易云音乐已安装在「应用程序」文件夹，官网安装包和 App Store 版本都可以。路径是 `/Applications/NetEaseMusic.app`，App Store 新装的版本显示为 `NeteaseMusic.app`。
+- 从 [Releases](https://github.com/Hypersheep1/melolyrics/releases/latest) 下载 `MeloLyrics-1.0.4-macOS-universal.zip`，也可以直接[下载 v1.0.4 发布包](https://github.com/Hypersheep1/melolyrics/releases/download/v1.0.4/MeloLyrics-1.0.4-macOS-universal.zip)。不要使用仓库页面绿色按钮中的「Download ZIP」，那是源码，不含 `MeloLyrics.app`。
 - 在「访达」中双击 ZIP 解压。确认解压文件夹中有 `MeloLyrics.app`、`Install.command` 和 `Uninstall.command`。
 - （可选）校验下载文件：在「终端」输入 `shasum -a 256 `（末尾留一个空格），把 ZIP 拖进窗口，按回车。输出应与 Releases 页面上 `.sha256` 文件的内容一致。
 
@@ -27,7 +27,7 @@
 
 双击 **Install.command**，系统会打开「终端」窗口运行脚本。
 
-脚本优先使用已有的 Node.js 22 或更高版本。缺少时，它从 Node.js 官网下载一份 MeloLyrics 专用的运行环境（约 50 MB），并校验 SHA-256。安装和校验完成后，脚本会重新打开网易云音乐。如果正在听歌，可以等这首播完再运行。
+脚本优先使用已有的 Node.js 22 或更高版本。缺少时，它从 Node.js 官网下载一份 MeloLyrics 专用的运行环境（约 50 MB），并校验 SHA-256。只有第一次部署会下载。之后重新部署、卸载后再部署和自动更新都直接复用这份运行环境。安装和校验完成后，脚本会重新打开网易云音乐。如果正在听歌，可以等这首播完再运行。
 
 部署过程中：
 
@@ -61,7 +61,7 @@
 3. 把解压文件夹拖进终端窗口，按回车。完整命令类似：
 
    ```sh
-   xattr -dr com.apple.quarantine ~/Downloads/MeloLyrics-1.0.3-macOS-universal
+   xattr -dr com.apple.quarantine ~/Downloads/MeloLyrics-1.0.4-macOS-universal
    ```
 
 4. 重新双击 **Install.command**。
@@ -111,7 +111,7 @@
 2. 发现新版时，它从 GitHub 下载发布包，核对 SHA-256、代码签名和应用标识。任何一项不符都会丢弃下载。
 3. 版本行显示「已就绪，退出网易云后自动安装」。用 **⌘Q** 退出网易云后，监听器替换后台副本，下次打开网易云就是新版。
 
-自动下载不经过浏览器，新版不需要再放行。1.0.2 及更早的版本（当时名为 HyperLyrics）没有自动更新，请按「安装」手动部署一次 1.0.3。部署会停用旧的后台监听器，删除旧的 `HyperLyrics.app` 后台副本和 `~/Library/Logs/HyperLyrics` 日志。
+自动下载不经过浏览器，新版不需要再放行。1.0.2 及更早的版本（当时名为 HyperLyrics）没有自动更新，请按「安装」手动部署一次最新版。部署会停用旧的后台监听器，删除旧的 `HyperLyrics.app` 后台副本和 `~/Library/Logs/HyperLyrics` 日志。
 
 **手动升级。** 下载并解压新版发布包，双击其中的 **Install.command**，不需要先卸载。脚本会替换后台副本，并重新打开网易云。新版的 **Install.command** 同样需要按上文放行一次。
 
@@ -127,7 +127,7 @@ defaults write io.github.hypersheep1.hyperlyrics AutomaticUpdates -bool false
 
 ### 一键卸载
 
-双击解压文件夹中的 **Uninstall.command**。它会停止后台监听器，移除登录项、MeloLyrics 后台副本、后台日志和部署时下载的专用 Node.js。原名 HyperLyrics 的后台副本和日志、使用旧应用标识部署的后台副本也会一起清理。原先固定的网易云图标会指回官方应用。如果正在听歌，可以继续播放，下次用 **⌘Q** 退出并重新打开网易云时就会恢复原版播放页。
+双击解压文件夹中的 **Uninstall.command**。它会停止后台监听器，移除登录项、MeloLyrics 后台副本和后台日志。部署时下载的专用 Node.js 会保留，重新部署不需要再下载。原名 HyperLyrics 的后台副本和日志、使用旧应用标识部署的后台副本也会一起清理。原先固定的网易云图标会指回官方应用。如果正在听歌，可以继续播放，下次用 **⌘Q** 退出并重新打开网易云时就会恢复原版播放页。
 
 在同一文件夹运行过 **Install.command** 后，卸载命令不会再被拦截。换用新解压的文件夹卸载时，按「双击 .command 无法运行」一节放行一次。
 
@@ -140,7 +140,13 @@ defaults write io.github.hypersheep1.hyperlyrics AutomaticUpdates -bool false
    ./MeloLyrics.app/Contents/MacOS/single-dock remove
    ```
 
-3. 用 **⌘Q** 退出网易云，再从原来的 Dock 图标或「应用程序」重新打开。歌单、下载的音乐和单独安装的 Node.js 都会保留。
+3. 用 **⌘Q** 退出网易云，再从原来的 Dock 图标或「应用程序」重新打开。歌单、下载的音乐、单独安装的 Node.js 和部署时下载的专用 Node.js 都会保留。
+
+**删除专用 Node.js。** 不再使用 MeloLyrics 时，在终端运行下面的命令删除部署时下载的运行环境（约 110 MB）。之后再部署会重新下载。
+
+```sh
+rm -rf ~/Library/Application\ Support/io.github.hypersheep1.hyperlyrics/runtime
+```
 
 如果只用过「按需启动」，直接退出网易云，把自行保存的 `MeloLyrics.app` 移到废纸篓，再打开官方网易云即可。
 
@@ -155,7 +161,7 @@ defaults write io.github.hypersheep1.hyperlyrics AutomaticUpdates -bool false
 | `~/Library/Logs/MeloLyrics/watch.log` | 后台日志 |
 | Dock | 网易云的固定图标指向官方应用。「最近使用的 App」中重复的网易云图标会被移除 |
 
-一键卸载会移除前三项，Dock 图标继续指向官方应用。
+一键卸载会移除后台副本、`update/`、登录项和日志，保留专用运行环境 `runtime/`。Dock 图标继续指向官方应用。
 
 ## 兼容性与工作方式
 

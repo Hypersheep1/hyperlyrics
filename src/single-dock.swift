@@ -1,7 +1,8 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
+ *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import Foundation
@@ -16,7 +17,8 @@ let launcherID = "io.github.hypersheep1.hyperlyrics"
 let legacyID = "local.netease.sf-pro-launcher"
 let legacyLabel = "local.netease.sf-pro-watch"
 let officialID = "com.netease.163music"
-let official = URL(fileURLWithPath: "/Applications/NetEaseMusic.app", isDirectory: true)
+// 宗卷不区分大小写。App Store 新装的目录是 NeteaseMusic.app。官方路径与 Dock 路径都还原成磁盘拼写后再比较。
+let official = URL(fileURLWithPath: "/Applications/NetEaseMusic.app", isDirectory: true).resolvingSymlinksInPath()
 let source = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.resolvingSymlinksInPath()
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let home = fm.homeDirectoryForCurrentUser
@@ -102,7 +104,7 @@ func pins() throws -> [Plist] {
 func dataOf(_ tile: Plist) -> Plist { tile["tile-data"] as? Plist ?? [:] }
 func tileURL(_ tile: Plist) -> URL? {
     guard let f = dataOf(tile)["file-data"] as? Plist, let str = f["_CFURLString"] as? String else { return nil }
-    return URL(string: str)?.standardizedFileURL
+    return URL(string: str)?.resolvingSymlinksInPath()
 }
 func recentTiles() throws -> [Plist] {
     guard CFPreferencesAppSynchronize(dockDomain) else { throw Failure("无法读取 Dock 最近项目。") }
@@ -293,14 +295,12 @@ func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
         throw rollback.result(error)
     }
 }
+// 专用 Node 运行环境 runtime/ 不在清理范围。卸载后重新部署直接复用，不再下载。
 func deployedFiles() throws -> [URL] {
-    let runtime = support.appendingPathComponent("runtime")
-    let bin = runtime.appendingPathComponent("bin")
     let updates = support.appendingPathComponent("update")
     var files: [URL] = []
-    for (url, type) in [(installed, FileAttributeType.typeDirectory), (updates, .typeDirectory), (runtime, .typeDirectory),
-                        (bin, .typeDirectory), (bin.appendingPathComponent("node"), .typeRegular),
-                        (runtime.appendingPathComponent("LICENSE"), .typeRegular), (logs, .typeDirectory), (logFile, .typeRegular)] {
+    for (url, type) in [(installed, FileAttributeType.typeDirectory), (updates, .typeDirectory),
+                        (logs, .typeDirectory), (logFile, .typeRegular)] {
         guard let actual = try fileType(url) else { continue }
         guard actual == type else {
             throw Failure("部署路径的文件类型已改变，已保留：" + url.path)
@@ -381,11 +381,9 @@ func main() throws {
         if verb == "remove" {
             try retirePrevious()
             try removeLegacyRelease()
-            // rmdir 只清理空目录。保留作为安装锁的顶层目录。
-            for dir in [support.appendingPathComponent("runtime/bin"), support.appendingPathComponent("runtime"), logs] {
-                if rmdir(dir.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
-                    throw Failure("清理目录失败：" + dir.path + " " + String(cString: strerror(errno)))
-                }
+            // rmdir 只清理空目录。保留作为安装锁的顶层目录和专用 Node 运行环境。
+            if rmdir(logs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+                throw Failure("清理目录失败：" + logs.path + " " + String(cString: strerror(errno)))
             }
         }
     }
