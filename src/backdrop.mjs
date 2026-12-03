@@ -1,6 +1,6 @@
 /**
  * [INPUT]: host.mjs 提供封面选择器及缩放停稳时长。播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。节拍从画面中心向外传播，只扭曲色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。取色或 GPU 失效时显示原生背景，恢复后重绘。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。每拍全屏同相轻微起伏，只移动色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。取色或 GPU 失效时显示原生背景，恢复后重绘。
  * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放节拍订阅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,7 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
   const SCALE = .35;         // 画布分辨率相对 CSS 像素。色场平滑，低分辨率经 CSS 放大即可。
   const FADE = 650;          // 换歌交叉淡变，毫秒。
   const FRAME_MS = 1000 / 30;
+  const SHAKE = .010;        // 每拍起伏的幅度，相对画面短边。约等于乒乓球落在膜上，几乎察觉不到；调大则起伏更明显。
   const selector = '[data-hl-layout]';
   const coverSelector = host.cover;
   const style = document.createElement('style');
@@ -36,7 +37,8 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
   let listeners = 0;
 
   // ============ 着色器 ============
-  // 两层值噪声做不规则域扭曲，再按平滑插值读取 4×4 色网格。每一拍从画面中央向外传播，波峰与回弹依次经过各处。
+  // 两层值噪声做不规则域扭曲，再按平滑插值读取 4×4 色网格。每一拍背景像落上一颗乒乓球的膜：约 42 毫秒沉到最低，回弹后 0.62 秒内停稳。
+  // 全屏同相起伏，不按半径延迟：延迟会让动作晚于鼓点，并向外扩散成水波。
   const vertex = `attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0.,1.);}`;
   const fragment = `precision mediump float;
     varying vec2 v;
@@ -50,32 +52,24 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
       vec2 c=clamp(uv,0.,1.)*${GRID-1}.,i=min(floor(c),vec2(${GRID-2}.)),f=c-i;
       f=f*f*(3.-2.*f);
       return texture2D(t,(i+f+.5)/${GRID}.).rgb;}
-    float wave(float radius){
+    float shake(){
       float value=0.;
       for(int i=0;i<4;i++){
-        float age=waves[i].x-.38*radius;
+        float age=waves[i].x;
         if(waves[i].y>0. && age>0. && age<.62)
           value+=waves[i].y*sin(31.*age)*exp(-8.*age);
       }
       return value;
     }
-    vec2 bend(vec2 uv){
-      const float pi=3.14159265;
-      vec2 a=sin(pi*uv),b=cos(pi*uv),c=sin(2.*pi*uv),d=cos(2.*pi*uv);
-      float h=a.x*a.y,tilt=.22*c.x*c.y;
-      vec2 grad=pi*vec2(b.x*a.y,a.x*b.y);
-      vec2 slant=2.*pi*.22*h*vec2(d.x*c.y,c.x*d.y);
-      vec2 g1=(1.+tilt)*grad+slant,g2=(1.-tilt)*grad-slant;
-      float front=wave(sqrt(max(0.,1.-h*(1.+tilt))));
-      float back=wave(sqrt(max(0.,1.-h*(1.-tilt))));
-      vec2 g=g1*front-.72*g2*back;
-      return .068*min(aspect,1./aspect)*vec2(g.y,-g.x);
-    }
     void main(){
       vec2 uv=vec2(v.x,1.-v.y),sampleUV=uv;
       if(waves[0].y>0.){
-        // 沿两组交错的等值线扭动，位移场无散度。中点积分保持色块面积。
-        for(int i=0;i<2;i++) sampleUV-=.5*bend(sampleUV-.25*bend(sampleUV));
+        // 膜面形状取 (sin πx·sin πy)²：中心最深，四边坡度为零，边缘色块不进出画面，全屏明度保持稳定。
+        // 采样点沿膜面坡度径向移动，没有旋转分量：下沉时色块向中心收拢，回弹时向外舒展。
+        const float pi=3.14159265;
+        float s=sin(pi*uv.x)*sin(pi*uv.y);
+        vec2 slope=2.*pi*s*vec2(cos(pi*uv.x)*sin(pi*uv.y),sin(pi*uv.x)*cos(pi*uv.y));
+        sampleUV-=${SHAKE.toFixed(3)}*min(aspect,1./aspect)*shake()*slope;
       }
       vec2 p=sampleUV*vec2(aspect,1.);
       vec2 q=vec2(noise(p*1.25+vec2(time*.34,-time*.26)),noise(p*1.25+vec2(5.2-time*.29,1.3+time*.31)));

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 加载播放页使用的背景和歌词渲染器。色场使用真实 WebGL。
-  [OUTPUT]: 核对缩放、画帧频率、涟漪和明度。验证丢失 GPU 上下文与取色失败后的恢复。
+  [OUTPUT]: 核对缩放、画帧频率、节拍起伏和明度。验证丢失 GPU 上下文与取色失败后的恢复。
   [POS]: 真实 ResizeObserver 交付每次尺寸变化。可控时钟区分连续拖动和 110 毫秒停稳。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -84,7 +84,7 @@ async function run() {
   const stage = layout.querySelector('.hl-stage'), canvas = layout.querySelector('canvas.hl-backdrop');
   const gl = canvas.getContext('webgl'), program = gl.getParameter(gl.CURRENT_PROGRAM);
   const waves=gl.getUniformLocation(program,'waves[0]');
-  check(waves,'鼓点没有向外传播的时间信息');
+  check(waves,'鼓点没有传入拍龄与力度');
   const input=gl.getUniform(program,waves);
   check(Math.abs(input[1]-(reduced?0:.75))<1e-5,'鼓点强度或减少动态状态不符');
   clock.advance(110);
@@ -100,7 +100,9 @@ async function run() {
   const still=beatPixels(0);
   check(still.some((v,i)=>i%4===0 && v>20),'无法采样封面亮度');
   check(beatPixels(.18,.75).every((v,i)=>still[i]===v),'鼓点改变了纯色背景的明度');
-  // 用有横纵色差的封面测量波到达内外圈的时刻。
+  // 用有横纵色差的封面测量起伏：内外圈同时下沉，随后回弹，0.62 秒后逐像素静止。
+  // 起伏很轻，门槛只区分「同时动」与涟漪。外圈取 0.40–0.60：膜的四边固定，角落几乎不动。
+  // 涟漪在 45 毫秒时只有中心起动，这一圈色差为 0。
   const colored=document.createElement('canvas');
   colored.width=4;colored.height=4;
   const ctx=colored.getContext('2d');
@@ -117,7 +119,7 @@ async function run() {
   }
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,colored);
-  const center=beatPixels(0),near=beatPixels(.13,.75),far=beatPixels(.37,.75);
+  const center=beatPixels(0),peak=beatPixels(.045,.75),rebound=beatPixels(.15,.75);
   const w=canvas.width,h=canvas.height,span=Math.hypot(w,h)/2;
   function delta(image,min,max) {
     let sum=0,n=0;
@@ -129,16 +131,23 @@ async function run() {
     }
     return sum/n;
   }
-  check(delta(near,.08,.30)>1 && delta(near,.70,.91)<.05,'鼓点没有从画面中央开始');
-  check(delta(far,.58,.83)>.6,'外圈没有在内圈之后弹动 '+delta(far,.58,.83).toFixed(3));
-  check(delta(beatPixels(.13,.36),.08,.30)>.45,'轻拍没有推动内圈色块');
+  // 两帧相对静止帧的色差做点积。为负表示色块朝反方向回弹。
+  function swing(a,b) {
+    let dot=0;
+    for(let i=0;i<a.length;i+=4) for(let c=0;c<3;c++) dot+=(a[i+c]-center[i+c])*(b[i+c]-center[i+c]);
+    return dot;
+  }
+  check(delta(peak,.08,.30)>.25 && delta(peak,.40,.60)>.25,'鼓点没有让内外圈同时起伏 '+delta(peak,.08,.30).toFixed(3)+' / '+delta(peak,.40,.60).toFixed(3));
+  check(swing(peak,rebound)<0,'起伏没有回弹');
+  check(beatPixels(.63,.75).every((v,i)=>center[i]===v),'起伏超过 0.62 秒仍未停止');
+  check(delta(beatPixels(.045,.36),.08,.30)>.1,'轻拍没有推动内圈色块');
   function meanShift(image,base) {
     let sum=0;
     for(let i=0;i<image.length;i+=4)
       sum+=.213*(image[i]-base[i])+.715*(image[i+1]-base[i+1])+.072*(image[i+2]-base[i+2]);
     return Math.abs(sum)/(w*h);
   }
-  let maximumShift=Math.max(meanShift(near,center),meanShift(far,center));
+  let maximumShift=Math.max(meanShift(peak,center),meanShift(rebound,center));
   for(const [x,y,size] of [[1,1,2],[0,1,1],[2,0,2]]) {
     ctx.fillStyle='#101010';ctx.fillRect(0,0,4,4);ctx.fillStyle='#f5f5f5';ctx.fillRect(x,y,size,size);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,colored);
@@ -185,7 +194,7 @@ async function run() {
   listenedDuringDrag ||= readings.listening || readings.starts !== startsAtFreeze;
   clock.advance(1);
   await paint(); await paint();
-  const stats = {maximumShift,innerMotion:delta(near,.08,.3),outerMotion:delta(far,.58,.83),idleReads, allocationsDuringDrag, listenedDuringDrag, heldWidth, endWidth, settledWidth:canvas.width};
+  const stats = {maximumShift,innerMotion:delta(peak,.08,.3),outerMotion:delta(peak,.40,.60),idleReads, allocationsDuringDrag, listenedDuringDrag, heldWidth, endWidth, settledWidth:canvas.width};
   output.textContent = JSON.stringify(stats);
   check(idleReads === 0, '播放行未变时仍在读取舞台高度');
   check(!listenedDuringDrag, '画布冻结期间仍在采集节拍');
