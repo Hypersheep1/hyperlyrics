@@ -1,7 +1,7 @@
 #!/bin/zsh
 # [INPUT]: 同目录的签名应用或构建源码、官方网易云和当前用户的运行环境。
-# [OUTPUT]: 安装并校验 HyperLyrics 登录项，打开网易云音乐。
-# [POS]: 从 Finder 部署发布包。single-dock 负责安装事务与 Dock。
+# [OUTPUT]: 解除同包应用与卸载命令的下载隔离，安装并校验 HyperLyrics 登录项，打开网易云音乐。
+# [POS]: 从 Finder 部署发布包。用户只需放行本命令一次。single-dock 负责安装事务与 Dock。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -eu
 cd "${0:A:h}"
@@ -18,6 +18,10 @@ if [[ ! -d $app && -x ./build.zsh ]]; then
 fi
 [[ -x "$app/Contents/MacOS/single-dock" ]] || { print -u2 '请将完整 ZIP 解压到同一文件夹后再运行。'; exit 1; }
 /usr/bin/codesign --verify --deep --strict "$app"
+# 用户已放行本命令。签名校验通过后解除下载隔离，助手程序与卸载命令不再被逐个拦截。
+# 只处理已知文件，不处理整个目录：第三方解压工具会把文件直接放进「下载」。
+/usr/bin/xattr -dr com.apple.quarantine "$app"
+if [[ -f ./一键卸载.command ]]; then /usr/bin/xattr -dr com.apple.quarantine ./一键卸载.command; fi
 support="$HOME/Library/Application Support/io.github.hypersheep1.hyperlyrics"
 export PATH="$support/runtime/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 runtime=''
