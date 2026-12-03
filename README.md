@@ -11,7 +11,7 @@
 
 ## 安装
 
-先将官方网易云音乐安装在 `/Applications/NetEaseMusic.app`。下载并完整解压发布包，确认能看到 `HyperLyrics.app`、`一键部署.command` 和 `一键卸载.command`。下面两种安装方式任选一种。[下载 v1.1.7 发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.1.7/HyperLyrics-1.1.7-macOS-universal.zip)
+先将官方网易云音乐安装在 `/Applications/NetEaseMusic.app`。下载并完整解压发布包，确认能看到 `HyperLyrics.app`、`一键部署.command` 和 `一键卸载.command`。下面两种安装方式任选一种。[下载 v1.0.0 发布包](https://github.com/Hypersheep1/hyperlyrics/releases/download/v1.0.0/HyperLyrics-1.0.0-macOS-universal.zip)
 
 ### 一键部署
 
@@ -40,11 +40,11 @@
 
 ### 一键卸载
 
-双击解压文件夹中的 **一键卸载.command**。它会停止后台监听器，移除登录项、HyperLyrics 后台副本、后台日志和部署时下载的专用 Node.js。也能识别 v1.0.0 发布版留下的后台副本。原先固定的网易云图标会指回官方应用。如果正在听歌，可以继续播放，下次用 **⌘Q** 退出并重新打开网易云时就会恢复原版播放页。
+双击解压文件夹中的 **一键卸载.command**。它会停止后台监听器，移除登录项、HyperLyrics 后台副本、后台日志和部署时下载的专用 Node.js。使用旧应用标识部署的后台副本也会一起清理。原先固定的网易云图标会指回官方应用。如果正在听歌，可以继续播放，下次用 **⌘Q** 退出并重新打开网易云时就会恢复原版播放页。
 
 ### 手动卸载
 
-1. 使用安装时的解压文件夹。如果已删除，重新下载并解压当前发布包。v1.1.6 起的卸载工具会一并清理后台日志。打开终端，输入 `cd` 和一个空格，把包含 `HyperLyrics.app` 的文件夹拖进终端，按回车。
+1. 使用安装时的解压文件夹。如果已删除，重新下载并解压当前发布包。打开终端，输入 `cd` 和一个空格，把包含 `HyperLyrics.app` 的文件夹拖进终端，按回车。
 2. 运行下面的命令。看到「已完成 remove」后，可将下载的 ZIP、解压文件夹和自己放进「应用程序」的 HyperLyrics 副本移到废纸篓。
 
    ```sh

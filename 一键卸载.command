@@ -1,6 +1,6 @@
 #!/bin/zsh
 # [INPUT]: 解压包的 single-dock 或仓库内的同版 Swift 源码。
-# [OUTPUT]: 移除当前与 1.0.0 发布版部署，恢复官方 Dock 入口。
+# [OUTPUT]: 移除当前部署和使用旧应用标识的早期部署，恢复官方 Dock 入口。
 # [POS]: Finder 卸载入口。single-dock 校验路径并执行清理。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -eu
