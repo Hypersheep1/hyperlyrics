@@ -28,7 +28,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     [data-hl-layout] .hl-phrase[data-fill="partial"]:not([data-drawn]) {
       color:transparent;background-image:linear-gradient(90deg,white var(--hl-front),#ffffff59 var(--hl-front));background-clip:text;}
     [data-hl-layout] .hl-word[data-fill="partial"]:not([data-drawn]) {background:linear-gradient(to right,white var(--lit),transparent var(--lit));background-clip:text;}
-    [data-hl-layout] .hl-words > [data-drawn] {color:transparent;text-shadow:none;}
+    [data-hl-layout] .hl-words > [data-drawn] {color:transparent;}
     .hl-ink {position:absolute;display:block;white-space:pre;pointer-events:none;}
     :not([data-drawn]) > .hl-ink {display:none;}
     .hl-ink::before {content:attr(data-ink);display:block;color:#ffffff59;
@@ -78,10 +78,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     }
     .hl-stage[data-seek-motion] .hl-line {transition-property:opacity;transition-delay:0s!important;}
     .hl-stage[data-snap] .hl-line:not(:hover) p {transition:none;}
-    .hl-line[aria-current="true"] p {text-shadow:0 0 .12em #ffffff30,0 0 .26em #ffffff12;}
     .hl-line[aria-current="true"] > p:first-child:not(.hl-singing) {color:rgb(255 255 255 / calc(.35 + .65*var(--hl-entry,1)));transform:translateY(calc(-.063em*var(--hl-entry,0)));}
-    .hl-line[aria-current="true"] p.hl-singing {text-shadow:none;}
-    .hl-line[aria-current="true"] .hl-words {text-shadow:0 0 .12em #ffffff2c;}
     [data-hl-layout="wide"] .hl-stage .hl-line {padding-right:calc(var(--hl-line-end) + var(--hl-bleed));}
     [data-hl-layout="portrait"] .hl-stage .hl-line {padding-inline-start:var(--hl-bleed);}
     .hl-line p {position:relative;margin:0;font:inherit;overflow-wrap:break-word;}

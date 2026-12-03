@@ -1,7 +1,7 @@
 /**
  * [INPUT]: lyric-motion.mjs 传入原文片段、逐词时标和播放位置。仅有行时标时传入行起点。
- * [OUTPUT]: createWordEmphasis 返回当前行的填色与字形绘制函数。
- * [POS]: 原文决定换行和字距。连续波前决定颜色，独立的起落曲线决定字形姿态。
+ * [OUTPUT]: createWordEmphasis 返回当前行的填色与字形绘制函数。只有慢唱段发光，实唱越久光晕越强。
+ * [POS]: 原文决定换行和字距。连续波前决定颜色，独立的起落曲线决定字形姿态。慢唱段相邻字重叠升起，形成连续的波。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function createWordEmphasis(layer, parts, lineStart) {
@@ -55,19 +55,24 @@ export function createWordEmphasis(layer, parts, lineStart) {
       const letters=glyphs.filter(g=>g.text.trim());
       const sustained=duration>=650 && letters.length>1 && duration/letters.length>=125;
       const stretch=ease((duration-1050)/2300);
+      // 慢唱段每个字升起约 2.4 个字距，与相邻字重叠，整词连成一道波。快词保持 165 毫秒的短促起跳。
+      const rise=slow ? Math.max(165,Math.min(560,2.4*duration/Math.max(1,letters.length))) : Math.min(165,duration*.45);
       letters.forEach((g,i)=>{
         const s=letters.length>1?i/(letters.length-1):0;
         const phase=sustained ? colorPhase(i,letters.length,stretch) : .78*(i+.3)/letters.length;
         g.litAt=part.at+duration*phase;
+        g.riseAt=slow ? Math.max(part.at,g.litAt-rise/2) : g.litAt;
         const delay=.86*s+(s*(.42+.16*s)-.86*s)*stretch;
         g.liftAt=part.at+(sustained?duration*delay:0);
       });
       const rest=part.restAfter ?? Math.max(0,(segments[index+1]?.at ?? end)-part.at-part.duration);
       const accent=duration>=2350 || (duration>=800 && rest>=450);
       const growth=accent ? .10+.065*ease((duration/Math.max(1,letters.length)-180)/470) : 0;
-      return {at:part.at,duration,glyphs,letters,sustained,growth};
+      // 光晕只属于慢唱段，强度与实唱时长成正比：450 毫秒起亮，2450 毫秒到顶。
+      const glow=slow ? clamp((part.duration-450)/2000) : 0;
+      return {at:part.at,duration,glyphs,letters,sustained,growth,glow,rise};
     });
-    const finish=Math.max(end,...words.flatMap(w=>w.letters.map(g=>g.liftAt+w.duration*.82)));
+    const finish=Math.max(end,...words.flatMap(w=>w.letters.map(g=>Math.max(g.liftAt+w.duration*.82,g.riseAt+w.rise))));
     let times=[],positions=[],speeds=[],interval=0,previous;
 
     function measure(box,font,leading) {
@@ -103,12 +108,9 @@ export function createWordEmphasis(layer, parts, lineStart) {
       for(const w of words) {
         knot(w.at,w===words[0]?-feather:w.left);
         if(!w.sustained) continue;
-        const half=Math.min(48,.25*w.duration/w.letters.length);
-        for(const g of w.letters) {
-          knot(g.litAt-half,g.left+.12*g.width);
-          knot(g.litAt+half,g.left+.88*g.width);
-        }
-        if(w===words[words.length-1]) knot(Math.min(end,w.letters.at(-1).litAt+half+115),total+feather);
+        // 每个字只在字形中心落一个时标。波前在字间连续推进，不再冲过字形后停在字距里。
+        for(const g of w.letters) knot(g.litAt,g.left+g.width/2);
+        if(w===words[words.length-1]) knot(Math.min(end,w.letters.at(-1).litAt+160),total+feather);
       }
       knot(end,total+feather);
       // 单调三次插值在相邻时标共用切线。换词和跨字时保持连续速度。
@@ -171,18 +173,21 @@ export function createWordEmphasis(layer, parts, lineStart) {
         span.style.setProperty('--hl-front',(x*100).toFixed(3)+'%');
       }
       for(const w of words) for(const g of w.letters) {
+        // 放大与光晕共用一条起落包络。放大只给重音，光晕只给慢唱，两者各自取幅度。
         const age=(time-g.liftAt)/w.duration;
-        const swell=w.growth ? ease(age/.40)*(1-ease((age-.43)/.39)) : 0;
-        const lifted=ease((time-g.litAt)/Math.min(165,w.duration*.45));
-        if(g.lift===lifted && g.swell===swell) continue;
-        g.lift=lifted;g.swell=swell;
+        const envelope=w.growth || w.glow ? ease(age/.40)*(1-ease((age-.43)/.39)) : 0;
+        const swell=w.growth ? envelope : 0;
+        const lifted=ease((time-g.riseAt)/w.rise);
+        if(g.lift===lifted && g.envelope===envelope) continue;
+        g.lift=lifted;g.envelope=envelope;
         const y=-(.063*lifted+.016*swell),scale=1+w.growth*swell;
         const transform='translateY('+y.toFixed(4)+'em) scale('+scale.toFixed(4)+')';
-        if(g.pose===transform) continue;
-        g.pose=transform;
-        g.ink.style.transform=transform;
-        g.ink.style.setProperty('--hl-halo',(swell*.19).toFixed(3)+'em');
-        g.ink.style.setProperty('--hl-glow',(swell*lifted*.205).toFixed(3));
+        if(g.pose!==transform) {g.pose=transform;g.ink.style.transform=transform;}
+        const shine=(.24*w.glow*envelope*lifted).toFixed(3);
+        if(g.shine===shine) continue;
+        g.shine=shine;
+        g.ink.style.setProperty('--hl-halo',(envelope*(.08+.16*w.glow)).toFixed(3)+'em');
+        g.ink.style.setProperty('--hl-glow',shine);
       }
     }
     return {measure,paint};

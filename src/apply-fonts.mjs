@@ -1,9 +1,9 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。向监听器报告已接管的 PID。
- *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。
+ *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           先装入播放控件和歌词，再启用依赖播放时钟的背景。
- * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管。
+ * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,6 +16,8 @@ import { installPlayback } from './playback.mjs';
 import { playbackStyle } from './playback-style.mjs';
 import { installResizeGuard } from './resize-guard.mjs';
 import { startGlass } from './glass-bridge.mjs';
+import { startUpdateBridge } from './update-bridge.mjs';
+import { installUpdateNotice } from './update-notice.mjs';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -230,6 +232,7 @@ export function documentSource(css) {
     ['resize-guard',installResizeGuard,''],
     ['typography',applyTypography,''],
     ['playback',installPlayback,JSON.stringify(css)+',host'],
+    ['update-notice',installUpdateNotice,''],
     ['lyric-motion',installLyricMotion,createWordEmphasis+',host'],
     ['backdrop',installBackdrop,createBeatTap+',host'],
   ].map(([name,install,args]) => '['+JSON.stringify(name)+',()=>('+install+')('+args+')]');
@@ -310,6 +313,8 @@ async function main() {
   const allowedHost = new URL(endpoint).host;
   const source = await pageSource();
   const glass = startGlass(pid);
+  // 只有监听器启动的进程才转交检查请求。手动启动时父进程是启动脚本，信号会结束它。
+  const updates = startUpdateBridge({ requestCheck: watchPID ? () => process.kill(parent, 'SIGUSR1') : null });
   const sessions = new Map();
   const startupDeadline = Date.now() + 20000;
   let verified = false;
@@ -331,6 +336,7 @@ async function main() {
             const socket = await attach(url, source);
             sessions.set(target.id, socket);
             glass.connect(socket);
+            updates.connect(socket);
             attached = true;
           } catch (error) {
             attachError = error.message;
@@ -354,6 +360,7 @@ async function main() {
   } finally {
     for (const socket of sessions.values()) socket.close();
     glass.stop();
+    updates.stop();
   }
 }
 

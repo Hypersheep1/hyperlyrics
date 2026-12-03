@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。回滚保留原始错误。remove 清理部署及专用日志。
- * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志。
+ * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import Foundation
@@ -21,12 +21,16 @@ let source = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let home = fm.homeDirectoryForCurrentUser
 let support = home.appendingPathComponent("Library/Application Support/" + launcherID, isDirectory: true)
-let installed = support.appendingPathComponent("HyperLyrics.app", isDirectory: true)
+let installed = support.appendingPathComponent("MeloLyrics.app", isDirectory: true)
 let watcher = installed.appendingPathComponent("Contents/MacOS/watch-player")
 let client = installed.appendingPathComponent("Contents/Resources/apply-fonts.mjs")
 let agent = home.appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
-let logs = home.appendingPathComponent("Library/Logs/HyperLyrics", isDirectory: true)
+let logs = home.appendingPathComponent("Library/Logs/MeloLyrics", isDirectory: true)
 let logFile = logs.appendingPathComponent("watch.log")
+// 产品原名 HyperLyrics。1.0.2 及更早的部署使用旧包名和旧日志目录，install 迁移，remove 一并清理。
+let previousInstalled = support.appendingPathComponent("HyperLyrics.app", isDirectory: true)
+let previousWatcher = previousInstalled.appendingPathComponent("Contents/MacOS/watch-player")
+let previousLogs = home.appendingPathComponent("Library/Logs/HyperLyrics", isDirectory: true)
 let gui = "gui/\(getuid())"
 let job = gui + "/" + label
 let dockDomain = "com.apple.dock" as CFString
@@ -60,23 +64,26 @@ func fileType(_ url: URL) throws -> FileAttributeType? {
     do { return try fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType }
     catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { return nil }
 }
-func existingAgent(at url: URL = agent, expectedLabel: String = label, expectedWatcher: URL = watcher, expectedClient: URL? = nil) throws -> Data? {
+func existingAgent(at url: URL = agent, expectedLabel: String = label, expectedWatchers: [URL] = [watcher, previousWatcher],
+                   expectedClient: URL? = nil) throws -> Data? {
     guard let type = try fileType(url) else { return nil }
     guard type == .typeRegular else { throw Failure("登录项不是普通文件，已保留：" + url.path) }
     let data = try Data(contentsOf: url), record = try parse(data)
     guard record["Label"] as? String == expectedLabel, let args = record["ProgramArguments"] as? [String],
-          args.first == expectedWatcher.path, expectedClient == nil || (args.count == 3 && args.last == expectedClient?.path) else {
+          let first = args.first, expectedWatchers.contains(where: { $0.path == first }),
+          expectedClient == nil || (args.count == 3 && args.last == expectedClient?.path) else {
         throw Failure("同名登录项由其他程序创建，已保留：" + url.path)
     }
     return data
 }
+// 1.0.0 使用旧应用标识和原产品名 HyperLyrics。这里的名称用于识别那次发布，不随产品名改。
 func legacyRelease(_ url: URL) -> Bool {
     guard let info = Bundle(url: url)?.infoDictionary else { return false }
     return info["CFBundleIdentifier"] as? String == legacyID && info["CFBundleName"] as? String == "HyperLyrics" &&
            info["CFBundleDisplayName"] as? String == "HyperLyrics" && info["CFBundleShortVersionString"] as? String == "1.0.0"
 }
 func makeAgent() throws -> Data {
-    guard let node = NodeRuntime.find(preferred: ProcessInfo.processInfo.environment["HYPERLYRICS_NODE"], support: support)
+    guard let node = NodeRuntime.find(preferred: ProcessInfo.processInfo.environment["MELOLYRICS_NODE"], support: support)
     else { throw Failure("需要 Node.js 22 或更新版本。") }
     return try plistData(["Label":label, "ProgramArguments":[watcher.path, node, client.path],
                           "StandardOutPath":logFile.path, "StandardErrorPath":logFile.path, "LimitLoadToSessionType":"Aqua",
@@ -107,7 +114,7 @@ func isPlayerTile(_ tile: Plist) -> Bool {
     let id = dataOf(tile)["bundle-identifier"] as? String
     if id == officialID || id == launcherID { return true }
     guard let path = tileURL(tile)?.path else { return false }
-    return [official.path, source.path, installed.path].contains(path)
+    return [official.path, source.path, installed.path, previousInstalled.path].contains(path)
 }
 @discardableResult
 func cleanRecentTiles() throws -> Bool {
@@ -124,7 +131,7 @@ func slot(in tiles: [Plist], includingLegacy: Bool = false) throws -> Int? {
         let id = dataOf(tiles[index])["bundle-identifier"] as? String
         if id == launcherID || id == officialID { return true }
         guard let url = tileURL(tiles[index]) else { return false }
-        if id == nil && (url.path == official.path || url.path == installed.path) { return true }
+        if id == nil && [official.path, installed.path, previousInstalled.path].contains(url.path) { return true }
         guard includingLegacy && (id == nil || id == legacyID) else { return false }
         if id == legacyID && dataOf(tiles[index])["file-label"] as? String == "HyperLyrics" && !fm.fileExists(atPath: url.path) {
             return true // 无法核对的失效入口交给下面的完整路径校验。
@@ -205,7 +212,7 @@ func install() throws {
     guard !wasLoaded || oldAgent != nil else { throw Failure("同名后台任务已由其他配置注册。") }
     guard Bundle(url: source)?.bundleIdentifier == launcherID, Bundle(url: official)?.bundleIdentifier == officialID,
           fm.isExecutableFile(atPath: source.appendingPathComponent("Contents/MacOS/watch-player").path),
-          source.path != installed.path else { throw Failure("请从解压后的 HyperLyrics.app 安装，并检查官方网易云是否位于应用程序目录。") }
+          source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 安装，并检查官方网易云是否位于应用程序目录。") }
     let wantedHash = try signature(source), config = try makeAgent()
     if let type = try fileType(logs), type != .typeDirectory { throw Failure("日志目录类型无效：" + logs.path) }
     if let type = try fileType(logFile), type != .typeRegular { throw Failure("日志文件类型无效：" + logFile.path) }
@@ -256,6 +263,19 @@ func install() throws {
         if let originalPin { rollback.attempt("恢复 Dock") { try setPin(originalPin) } }
         throw rollback.result(error)
     }
+    // 新包名的登录项接管后才移除旧副本。清理失败不影响已完成的安装。
+    do { try retirePrevious() } catch { print("旧名称 HyperLyrics 的文件未能清理：\(error)") }
+}
+// 只移除带本应用标识的旧副本和已知的旧日志文件。旧日志目录清空后才删除。
+func retirePrevious() throws {
+    if try fileType(previousInstalled) == .typeDirectory, Bundle(url: previousInstalled)?.bundleIdentifier == launcherID {
+        try fm.removeItem(at: previousInstalled)
+    }
+    let previousLog = previousLogs.appendingPathComponent("watch.log")
+    if try fileType(previousLog) == .typeRegular { try fm.removeItem(at: previousLog) }
+    if rmdir(previousLogs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+        throw Failure("清理目录失败：" + previousLogs.path + " " + String(cString: strerror(errno)))
+    }
 }
 func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
     let list = try pins(), index = try slot(in: list, includingLegacy: includingLegacy)
@@ -276,8 +296,9 @@ func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
 func deployedFiles() throws -> [URL] {
     let runtime = support.appendingPathComponent("runtime")
     let bin = runtime.appendingPathComponent("bin")
+    let updates = support.appendingPathComponent("update")
     var files: [URL] = []
-    for (url, type) in [(installed, FileAttributeType.typeDirectory), (runtime, .typeDirectory),
+    for (url, type) in [(installed, FileAttributeType.typeDirectory), (updates, .typeDirectory), (runtime, .typeDirectory),
                         (bin, .typeDirectory), (bin.appendingPathComponent("node"), .typeRegular),
                         (runtime.appendingPathComponent("LICENSE"), .typeRegular), (logs, .typeDirectory), (logFile, .typeRegular)] {
         guard let actual = try fileType(url) else { continue }
@@ -287,7 +308,8 @@ func deployedFiles() throws -> [URL] {
         if url == installed, Bundle(url: url)?.bundleIdentifier != launcherID {
             throw Failure("后台路径已由其他应用占用。")
         }
-        if url == installed || type == .typeRegular { files.append(url) }
+        // 后台副本和 watch-player 的更新暂存目录整体移除。其余目录只在清空后由 rmdir 收尾。
+        if url == installed || url == updates || type == .typeRegular { files.append(url) }
     }
     return files
 }
@@ -319,7 +341,7 @@ func removeLegacyRelease() throws {
     guard type != nil || active || agentType != nil else { return }
     guard legacyRelease(app) else { throw ambiguous }
     _ = try signature(app)
-    let config = try existingAgent(at: plist, expectedLabel: legacyLabel, expectedWatcher: app.appendingPathComponent("Contents/MacOS/watch-player"),
+    let config = try existingAgent(at: plist, expectedLabel: legacyLabel, expectedWatchers: [app.appendingPathComponent("Contents/MacOS/watch-player")],
                                    expectedClient: app.appendingPathComponent("Contents/Resources/apply-fonts.mjs"))
     guard !active || config != nil else { throw ambiguous }
     try setPin(official, includingLegacy: true)
@@ -332,13 +354,13 @@ func main() throws {
     guard mode.count == 1, let verb = mode.first, ["install","verify","uninstall","remove"].contains(verb) else {
         throw Failure("用法：single-dock install | verify | uninstall | remove")
     }
-    guard verb == "remove" || source.path != installed.path else { throw Failure("请从解压后的 HyperLyrics.app 运行此命令。") }
+    guard verb == "remove" || source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 运行此命令。") }
     if verb == "verify" {
         guard let config = try existingAgent(), try loaded(), try signature(installed) == signature(source) else {
             throw Failure("登录项或后台副本未通过校验。")
         }
-        guard let args = try parse(config)["ProgramArguments"] as? [String], args.count == 3, NodeRuntime.usable(args[1])
-        else { throw Failure("登录项中的 Node.js 路径或版本已失效，请重新运行一键部署。") }
+        guard let args = try parse(config)["ProgramArguments"] as? [String], args.count == 3, args[0] == watcher.path, NodeRuntime.usable(args[1])
+        else { throw Failure("登录项中的 Node.js 路径或版本已失效，请重新运行 Install.command。") }
         let dockIndex = try checkPin(official)
         if dockIndex != nil, try recentTiles().contains(where: isPlayerTile) { throw Failure("Dock 最近项目仍有重复的网易云入口。") }
         print(dockIndex.map { "单图标模式已启用，Dock 第 \($0 + 1) 项。" } ?? "单图标模式已启用，网易云未固定在 Dock。")
@@ -357,6 +379,7 @@ func main() throws {
         try uninstall(pin: target, includingLegacy: verb == "remove")
         for file in files { try fm.removeItem(at: file) }
         if verb == "remove" {
+            try retirePrevious()
             try removeLegacyRelease()
             // rmdir 只清理空目录。保留作为安装锁的顶层目录。
             for dir in [support.appendingPathComponent("runtime/bin"), support.appendingPathComponent("runtime"), logs] {

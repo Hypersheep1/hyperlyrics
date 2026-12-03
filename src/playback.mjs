@@ -3,7 +3,7 @@
  * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
- *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。
+ *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,7 +15,7 @@ export function installPlayback(css, host = createHostAdapter()) {
     document.addEventListener('DOMContentLoaded', () => installPlayback(css, host), { once: true });
     return;
   }
-  const controlsVersion = '4';
+  const controlsVersion = '5';
   const existingStyle = document.getElementById('hl-playback-style');
   if (existingStyle) {
     if (existingStyle.dataset.controlsVersion === controlsVersion && existingStyle.textContent !== css) existingStyle.textContent = css;
@@ -550,17 +550,16 @@ export function installPlayback(css, host = createHostAdapter()) {
   }
   // ============ 顶部标签 ============
   function bindTabs(tabs,page) {
-    const controller=new AbortController(),options={passive:true,signal:controller.signal};
-    let bounds,selected;
+    const controller=new AbortController();
+    let selected;
     function setLength(style,name,px) {
       const value=px+'px';
       if(style.getPropertyValue(name)!==value) style.setProperty(name,value);
     }
     function measure() {
-      if(resizing || !page.dataset.hlPlayer || page.dataset.hlView!=='lyrics') {bounds=null;return;}
+      if(resizing || !page.dataset.hlPlayer || page.dataset.hlView!=='lyrics') return;
       const r=tabs.getBoundingClientRect(),p=page.getBoundingClientRect();
       const x=selected?.offsetLeft??0,w=selected?.offsetWidth??0;
-      bounds=r;
       for(const [edge,origin] of [['left',p.left],['right',p.left],['top',p.top],['bottom',p.top]]) {
         setLength(page.style,'--hl-tabs-'+edge,r[edge]-origin);
       }
@@ -582,16 +581,6 @@ export function installPlayback(css, host = createHostAdapter()) {
         event.preventDefault();event.target.click();
       }
     },{signal:controller.signal});
-    page.addEventListener('pointermove',event=>{
-      if(!page.hasAttribute('data-hl-covered') || page.dataset.hlView!=='lyrics' || page.dataset.hlScene==='comment') {
-        bounds=null;tabs.removeAttribute('data-hl-near');return;
-      }
-      if(resizing || event.pointerType==='touch') return;
-      bounds??=tabs.getBoundingClientRect();
-      const near=event.clientX>=bounds.left-24 && event.clientX<=bounds.right+24 && event.clientY<=bounds.bottom+16;
-      tabs.toggleAttribute('data-hl-near',near);
-    },options);
-    page.addEventListener('pointerleave',()=>{bounds=null;tabs.removeAttribute('data-hl-near');},options);
     const observer=new MutationObserver(records=>{
       if(records.some(record=>record.target!==page)) syncSelection();
       measure();
@@ -605,6 +594,35 @@ export function installPlayback(css, host = createHostAdapter()) {
     return {measure,dispose(){controller.abort();observer.disconnect();size.disconnect();}};
   }
 
+  // ============ 靠近显示 ============
+  // 顶部标签与右上角模式键平时透明。指针进入控件外扩 12 点的范围才显示，移出外扩 32 点的范围才隐藏。
+  // 两道边界之间保持原状态：指针沿边缘移动时不闪烁，伸进顶行的歌词也碰不到显示范围。
+  const nearEnter=12,nearLeave=32;
+  function bindReveal(page,targets) {
+    const controller=new AbortController(),options={passive:true,signal:controller.signal},rects=new Map();
+    // 控件矩形只在指针移动时按需读取。尺寸、视图或布局改变后作废，缩放停稳后由 refreshSizes 作废。
+    const forget=()=>{for(const element of rects.keys()) rects.set(element,null);};
+    const size=new ResizeObserver(entries=>{for(const {target} of entries) if(rects.has(target)) rects.set(target,null);});
+    function hide(element) {rects.delete(element);size.unobserve(element);element.removeAttribute('data-hl-near');}
+    function update(x,y) {
+      const live=targets();
+      for(const element of [...rects.keys()]) if(!live.includes(element)) hide(element);
+      for(const element of live) {
+        if(!rects.has(element)) size.observe(element);
+        let rect=rects.get(element);
+        if(!rect) rects.set(element,rect=element.getBoundingClientRect());
+        const near=element.hasAttribute('data-hl-near'),pad=near?nearLeave:nearEnter;
+        const inside=x>=rect.left-pad && x<=rect.right+pad && y>=rect.top-pad && y<=rect.bottom+pad;
+        if(inside!==near) element.toggleAttribute('data-hl-near',inside);
+      }
+    }
+    page.addEventListener('pointermove',event=>{if(!resizing && event.pointerType!=='touch') update(event.clientX,event.clientY);},options);
+    page.addEventListener('pointerleave',()=>{for(const element of [...rects.keys()]) hide(element);},options);
+    const observer=new MutationObserver(forget);
+    observer.observe(page,{attributes:true,attributeFilter:['data-hl-covered','data-hl-player','data-hl-view']});
+    return {measure:forget,dispose(){controller.abort();observer.disconnect();size.disconnect();for(const element of [...rects.keys()]) hide(element);}};
+  }
+
   // ============ 系统菜单 ============
   let menuReady=false,openMenu,resizing=false,resizeTimer=0;
   window.__hlMenuReady=on=>{menuReady=on;openMenu=null;};
@@ -614,7 +632,7 @@ export function installPlayback(css, host = createHostAdapter()) {
     details.ontoggle?.();
     const elements=[...list.children];
     const items=elements.map(item=>item.tagName==='HR' ? {separator:true} :
-      {title:item.textContent,checked:item.getAttribute('aria-checked')==='true'});
+      {title:item.textContent,checked:item.getAttribute('aria-checked')==='true',enabled:!item.disabled});
     openMenu={details,elements};
     const r=summary.getBoundingClientRect();
     window.hlMenuRequest(JSON.stringify({x:Math.round(r.left),y:Math.round(r.bottom+6),viewport:[innerWidth,innerHeight],items}));
@@ -700,6 +718,14 @@ export function installPlayback(css, host = createHostAdapter()) {
         for (const [element, item] of mounts) {sync(element,item.select);item.railKeeper?.refresh();}
       };
       state = {art,select,page};
+      // 标签只在歌词视图且歌曲页完全展开时参与。右上角模式键由网易云重建时按需重新查找。
+      let modeEntry;
+      state.reveal=bindReveal(page,()=>{
+        if(!page.dataset.hlPlayer) return [];
+        if(!modeEntry?.isConnected) modeEntry=page.querySelector('.page-header .right.draggable');
+        const tabsShown=page.dataset.hlView==='lyrics' && page.hasAttribute('data-hl-covered') && page.dataset.hlScene!=='comment';
+        return [tabsShown && state.tabs,modeEntry].filter(Boolean);
+      });
       mounts.set(layout,state);
     }
     if(state.tabs!==tabs) {
@@ -715,6 +741,7 @@ export function installPlayback(css, host = createHostAdapter()) {
   function unmount(layout,item) {
     item.unsubscribe?.();
     item.tabTracker?.dispose();
+    item.reveal?.dispose();
     item.pageMotion?.dispose();
     item.railKeeper?.dispose();
     item.likeObserver?.disconnect();
@@ -740,7 +767,7 @@ export function installPlayback(css, host = createHostAdapter()) {
   });
   observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset','data-log']});
   function refreshSizes() {
-    for(const [layout,state] of mounts) if(layout.isConnected) { sync(layout,state.select); refreshViews(state); state.tabTracker?.measure(); }
+    for(const [layout,state] of mounts) if(layout.isConnected) { sync(layout,state.select); refreshViews(state); state.tabTracker?.measure(); state.reveal?.measure(); }
   }
   wideWindow.addEventListener('change',refreshSizes);
   // CSS 随窗口逐帧排版。拖动期间不读几何，停稳后才重排控件并按最终尺寸申请高清封面。

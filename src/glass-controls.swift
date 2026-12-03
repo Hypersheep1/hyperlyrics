@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 菜单桥经标准输入传入菜单项、网页视口及按钮位置。
- * [OUTPUT]: 弹出 AppKit 系统菜单，按请求序号回报选项或取消。
+ * [OUTPUT]: 弹出 AppKit 系统菜单，按请求序号回报选项或取消。不可点按的菜单项显示为灰色。
  * [POS]: 字体进程的子进程。只在打开菜单时查询网易云窗口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import AppKit
 
 private struct Request: Decodable {
-    struct Item: Decodable { let title: String?; let checked: Bool?; let separator: Bool? }
+    struct Item: Decodable { let title: String?; let checked: Bool?; let separator: Bool?; let enabled: Bool? }
     let id: Int
     let x: Double
     let y: Double
@@ -57,6 +57,7 @@ private func popUp(_ request: Request, pid: pid_t) {
         entry.target = choice
         entry.tag = index
         entry.state = item.checked == true ? .on : .off
+        entry.isEnabled = item.enabled != false
         menu.addItem(entry)
     }
     let point = CGPoint(x: window.minX + request.x, y: primary - window.minY - request.y)

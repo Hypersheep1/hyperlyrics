@@ -1,7 +1,8 @@
 /**
- * [INPUT]: NSWorkspace 提供启动事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。
+ * [INPUT]: NSWorkspace 提供启动事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
  * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
- * [POS]: 登录项空闲时等候事件。字体脚本报告接管的 PID，监听器串行安排下一次接管。
+ *           每 6 小时检查一次更新，收到 SIGUSR1 时立即检查。网易云与字体脚本都退出后替换后台副本，再以新版重新执行自己。
+ * [POS]: 登录项空闲时等候事件。字体脚本报告接管的 PID，监听器串行安排下一次接管。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import AppKit
@@ -15,7 +16,7 @@ private func resolveNode(_ preferred: String, script: String) -> URL {
     let support = URL(fileURLWithPath: script).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
     guard let node = NodeRuntime.find(preferred: preferred, support: support) else {
-        report("找不到 Node.js 22 或更新版本。请重新运行一键部署。")
+        report("找不到 Node.js 22 或更新版本。请重新运行 Install.command。")
         exit(EXIT_SUCCESS)
     }
     if node != preferred { report("配置的 Node 无法使用，已改用 " + node) }
@@ -42,10 +43,15 @@ private final class Watcher {
     private var worker: Process?
     private var launchObserver: NSObjectProtocol?
     private var exitSignals: [DispatchSourceSignal] = []
+    private let updater: Updater?
+    private let updateQueue = DispatchQueue(label: "io.github.hypersheep1.hyperlyrics.update")
+    private var updateTimer: Timer?
+    private var checking = false, lastCheck: Date?, lastCheckFailed = false
 
-    init(node: URL, script: String) {
+    init(node: URL, script: String, updater: Updater?) {
         self.node = node
         self.script = script
+        self.updater = updater
     }
 
     private func matches(_ app: NSRunningApplication) -> Bool {
@@ -65,6 +71,7 @@ private final class Watcher {
                   matches(app) else { return }
             consider(app)
         }
+        if updater != nil { startUpdates() }
         for signum in [SIGTERM, SIGINT] {
             signal(signum, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: signum, queue: .main)
@@ -94,7 +101,7 @@ private final class Watcher {
             DispatchQueue.main.async { [self] in
                 guard worker === finished else { return }
                 worker = nil
-                guard let app = current() else { return }
+                guard let app = current() else { applyUpdateIfIdle(); return }
                 // 脚本重开客户端后会报告新 PID。用户快速退出再开则产生另一个 PID。
                 let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 let reported = result.split(separator: "\n").compactMap { line -> pid_t? in
@@ -116,6 +123,66 @@ private final class Watcher {
             report("无法运行网易云字体脚本。\(error.localizedDescription)")
         }
     }
+
+    // ============ 自动更新 ============
+    // defaults write io.github.hypersheep1.hyperlyrics AutomaticUpdates -bool false 关闭定时检查。菜单中的手动检查不受影响。
+    private var automatic: Bool {
+        let domain = Updater.bundleID as CFString
+        CFPreferencesAppSynchronize(domain)
+        return CFPreferencesCopyAppValue("AutomaticUpdates" as CFString, domain) as? Bool ?? true
+    }
+
+    private func startUpdates() {
+        updater?.prepare(automatic: automatic)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [self] in checkForUpdates(manual: false) }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [self] _ in
+            checkForUpdates(manual: false)
+            applyUpdateIfIdle()
+        }
+        // 字体脚本在用户点按「更多」菜单的版本行时发送 SIGUSR1。
+        signal(SIGUSR1, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        source.setEventHandler { [self] in checkForUpdates(manual: true) }
+        source.resume()
+        exitSignals.append(source)
+    }
+
+    private func checkForUpdates(manual: Bool) {
+        guard let updater, !checking else { return }
+        if !manual {
+            guard automatic else { return }
+            if let lastCheck, Date().timeIntervalSince(lastCheck) < (lastCheckFailed ? 1800 : 21600) { return }
+        }
+        checking = true
+        lastCheck = Date()
+        updateQueue.async { [self] in
+            var failed = false
+            do { try updater.check() } catch {
+                failed = true
+                updater.fail(error)
+                report("检查更新失败：\(error)")
+            }
+            DispatchQueue.main.async { [self] in
+                checking = false
+                lastCheckFailed = failed
+                applyUpdateIfIdle()
+            }
+        }
+    }
+
+    // 替换只发生在主线程，与 consider 串行。正在播放的会话不受影响，下次打开网易云即载入新版。
+    private func applyUpdateIfIdle() {
+        guard let updater, !checking, worker == nil, current() == nil else { return }
+        do {
+            guard let next = try updater.apply() else { return }
+            report("已更新到 MeloLyrics \(next)，以新版重新启动监听器。")
+            execv(CommandLine.arguments[0], CommandLine.unsafeArgv)
+            report("重新启动监听器失败：" + String(cString: strerror(errno)))
+            exit(EXIT_FAILURE)
+        } catch {
+            report("暂不替换后台副本：\(error)")
+        }
+    }
 }
 
 let args = CommandLine.arguments
@@ -124,6 +191,13 @@ guard args.count == 3, args[1].hasPrefix("/"), args[2].hasPrefix("/"),
     report("监听器需要 Node 和字体脚本的绝对路径。")
     exit(EXIT_SUCCESS)
 }
-private let watcher = Watcher(node: resolveNode(args[1], script: args[2]), script: args[2])
+// 只有部署目录中的后台副本自我更新。手动运行的解压副本不联网。
+private let bundle = URL(fileURLWithPath: args[0]).resolvingSymlinksInPath()
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let deployed = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/\(Updater.bundleID)/MeloLyrics.app").path
+private let updater: Updater? = bundle.path == deployed ?
+    try? Updater(installed: bundle, transport: GitHubTransport(version: Updater.version(of: bundle) ?? "0")) : nil
+private let watcher = Watcher(node: resolveNode(args[1], script: args[2]), script: args[2], updater: updater)
 watcher.start()
 RunLoop.main.run()

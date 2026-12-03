@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 用合成 YRC 和播放器时钟驱动生产歌词渲染器及长音绘制。
-  [OUTPUT]: 逐帧检查词界速度、长音起落、光晕、换行与播放状态。
+  [OUTPUT]: 逐帧检查词界速度、长音起落、光晕、换行与播放状态。光晕只随慢唱出现并随时长增强，慢唱波前与起落连续。
   [POS]: 浏览器读取实际文字排版与渐变。测试不请求歌曲。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -77,6 +77,35 @@ async function verify() {
   check(tail[0].x<1.025 && tail[4].x>1.055 && end[0].x===1,'尾字未接续首字的回落');
   check(crest[0].glow!==end[0].glow && JSON.stringify(crest)===JSON.stringify(reset),'光晕或回拖未与演唱时间对齐');
   specimen.remove();
+  // 逐毫秒驱动一段独立歌词，返回每次采样的波前、字形升起比例和最强光晕。
+  function trace(parts,until,step=10){
+    const box=document.createElement('div');box.className='hl-words';
+    box.style.cssText='font:700 47px/1.21 system-ui;width:400px';
+    document.querySelector('[data-hl-layout]').append(box);
+    const draw=createWordEmphasis(box,parts),frames=[];
+    for(let t=0;t<=until;t+=step){
+      draw(t,400);
+      const inks=[...box.querySelectorAll('.hl-ink')];
+      frames.push({t,front:parseFloat(box.firstElementChild.style.getPropertyValue('--hl-front')),
+        lifts:inks.map(e=>-new DOMMatrix(getComputedStyle(e).transform).f/(.063*47)),
+        glow:Math.max(0,...inks.map(e=>parseFloat(e.style.getPropertyValue('--hl-glow'))||0))});
+    }
+    box.remove();
+    return frames;
+  }
+  // 光晕只属于慢唱段，实唱越久越强。快词即使后面留出休止，当前行也没有常亮光晕。
+  const peak=frames=>Math.max(...frames.map(f=>f.glow));
+  const quickGlow=peak(trace([{at:0,duration:240,text:'run'},{at:250,duration:240,text:'fast',restAfter:900}],1400,20));
+  const slowGlow=peak(trace([{at:0,duration:1000,text:'slow'}],1400,20));
+  const longGlow=peak(trace([{at:0,duration:2400,text:'slow'}],3000,20));
+  check(quickGlow===0 && slowGlow>0 && longGlow>slowGlow*1.5,'光晕没有只随慢唱出现或没有随时长增强 '+[quickGlow,slowGlow,longGlow]);
+  check(getComputedStyle(layer).textShadow==='none' && getComputedStyle(layer.closest('p')).textShadow==='none','当前行仍有常亮光晕');
+  // 慢唱长词的波前在字间连续推进，相邻字同时处于升起途中。旧版逐字冲刺再停顿，最快与最慢相差约 12 倍。
+  const love=trace([{at:0,duration:1000,text:'Love'}],1000);
+  const speeds=love.filter(f=>f.t>=140 && f.t<=900).map(f=>f.front-love.find(g=>g.t===f.t-10).front);
+  check(Math.max(...speeds)/Math.min(...speeds)<2.5,'慢唱波前逐字冲刺后停顿 '+(Math.max(...speeds)/Math.min(...speeds)).toFixed(2));
+  const overlap=love.filter(f=>f.lifts.filter(x=>x>.02 && x<.98).length>=2).length;
+  check(overlap>=20,'慢唱字形逐个起跳，没有连成波 '+overlap);
   const front=element=>parseFloat(element.style.getPropertyValue('--hl-front'));
   // 从实际字宽推算词界在整段中的位置。
   function fraction(phrase,offset){
