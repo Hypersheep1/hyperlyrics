@@ -2,7 +2,7 @@
  * [INPUT]: NSWorkspace 提供启动事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
  * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
  *           每 6 小时检查一次更新，收到 SIGUSR1 时立即检查。网易云与字体脚本都退出后替换后台副本，再以新版重新执行自己。
- * [POS]: 登录项空闲时等候事件。字体脚本区分发现与成功接管的 PID，监听器串行安排下一次接管。只有从部署目录运行时才自动更新。
+ * [POS]: 登录项空闲时等候事件。监听器按派发时的 PID 和启动时间去重。只有接管成功的重开会话能替换该身份。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import AppKit
@@ -103,15 +103,18 @@ private final class Watcher {
                 guard worker === finished else { return }
                 worker = nil
                 guard let app = current() else { applyUpdateIfIdle(); return }
-                // 脚本重开客户端后会报告新 PID。用户快速退出再开则产生另一个 PID。
-                let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                let reported = result.split(separator: "\n").compactMap { line -> pid_t? in
-                    guard line.hasPrefix("ATTACHED_PID ") else { return nil }
-                    return pid_t(line.dropFirst("ATTACHED_PID ".count))
-                }
-                if reported.contains(app.processIdentifier) || (finished.terminationStatus != 0 && reported.isEmpty) {
-                    attempted = Session(app)
-                    return
+                let currentSession = Session(app)
+                // 同一 PID 被复用时仍须派发。重开成功须同时核对 PID 与启动时间。
+                if currentSession != session, currentSession.pid != session.pid,
+                   let launched = currentSession.launched {
+                    let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    let adopted = result.split(separator: "\n").contains { line in
+                        let fields = line.split(separator: " ")
+                        return fields.count == 3 && fields[0] == "ATTACHED_PID"
+                            && pid_t(fields[1]) == currentSession.pid
+                            && Double(fields[2]) == launched.timeIntervalSince1970
+                    }
+                    if adopted { attempted = currentSession }
                 }
                 consider(app)
             }

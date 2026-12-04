@@ -13,7 +13,7 @@ const source = readFileSync(new URL('../src/apply-fonts.mjs', import.meta.url), 
 const main = source.slice(source.indexOf('async function main()'), source.indexOf('if (process.argv[1]'));
 
 async function startup({ ready = Infinity, close = Infinity, parentGone = Infinity,
-  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false } = {}) {
+  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false } = {}) {
   let time = 0;
   const attempts = [], output = [], selected = [], cleanup = [], waits = [];
   const pid = 123, port = 3456;
@@ -30,7 +30,7 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
     process, address: '127.0.0.1', app: '/fixture', testedHosts: new Set(['3.1.12']), report() {},
     selectPlayer: async (pid, preserve) => {
       selected.push([pid, preserve]);
-      return existing ? null : { pid: 123, port };
+      return existing ? null : reopened ? { pid: 456, port, launched: 3.125 } : { pid: 123, port };
     },
     run: async () => ({ stdout: '3.1.12' }), playerArguments: async () => '',
     localPort: () => wrongPort ? port + 1 : port, pageSource: async () => '',
@@ -88,4 +88,9 @@ test('已有无端口会话不进入接管循环', async () => {
   assert.deepEqual(result.selected, [[123, true]]);
   assert.deepEqual(result.output, []);
   assert.deepEqual(result.waits, []);
+});
+
+test('接管重开的进程时随成功消息附带启动时间', async () => {
+  const result = await startup({ ready: 0, close: 1000, reopened: true });
+  assert.deepEqual(result.output, ['WATCHED_PID 456', 'ATTACHED_PID 456 3.125']);
 });

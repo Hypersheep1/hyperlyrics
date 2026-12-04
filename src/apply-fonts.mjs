@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
  *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
- * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别向监听器报告发现及首次接管成功的 PID。officialPaths 供测试核对路径还原。
+ * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
  * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
@@ -42,22 +42,25 @@ const bundleId = 'com.netease.163music';
 const testedHosts = new Set(['3.1.12']);
 const report = message => console.error(new Date().toISOString(),message);
 
-async function officialPID(quitPID = 0) {
+async function officialPID(quitPID = 0, includeLaunch = false) {
   const script = `
     ObjC.import('AppKit');
     const running = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('${bundleId}');
-    let pid = 0;
+    let pid = 0, launched;
     for (let i = 0; i < running.count; i++) {
       const entry = running.objectAtIndex(i);
       if (ObjC.unwrap(entry.bundleURL.URLByResolvingSymlinksInPath.path) !== ${JSON.stringify(app)}) continue;
       pid = Number(entry.processIdentifier);
+      if (${includeLaunch}) launched = Number(entry.launchDate.timeIntervalSince1970);
       if (pid === ${quitPID} && !entry.terminate) pid = -pid;
       break;
     }
-    pid;
+    ${includeLaunch} ? pid + ' ' + launched : pid;
   `;
   const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script]);
-  return Number(stdout.trim());
+  if (!includeLaunch) return Number(stdout.trim());
+  const [pid, launched] = stdout.trim().split(' ').map(Number);
+  return { pid, launched };
 }
 
 async function playerArguments(pid) {
@@ -103,8 +106,8 @@ async function launchPlayer() {
   ]);
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
-    const pid = await officialPID();
-    if (pid > 0) return { pid, port };
+    const { pid, launched } = await officialPID(0, true);
+    if (pid > 0) return { pid, port, launched };
     await delay(160);
   }
   throw new Error('未找到启动后的网易云主进程。');
@@ -318,7 +321,7 @@ async function main() {
   const parent = process.ppid;
   const player = await selectPlayer(watchPID, options[2] === '--existing');
   if (!player) return;
-  const { pid, port } = player;
+  const { pid, port, launched } = player;
   if (watchPID) process.stdout.write('WATCHED_PID ' + pid + '\n');
   const version = await run('/usr/bin/plutil',['-extract','CFBundleShortVersionString','raw','-o','-',app+'/Contents/Info.plist'])
     .then(r=>r.stdout.trim(),()=>'未知');
@@ -355,7 +358,10 @@ async function main() {
             sessions.set(target.id, socket);
             glass.connect(socket);
             updates.connect(socket);
-            if (!attached && watchPID) process.stdout.write('ATTACHED_PID ' + pid + '\n');
+            if (!attached && watchPID) {
+              const birth = Number.isFinite(launched) ? ' ' + launched : '';
+              process.stdout.write('ATTACHED_PID ' + pid + birth + '\n');
+            }
             attached = true;
           } catch (error) {
             attachError = error.message;

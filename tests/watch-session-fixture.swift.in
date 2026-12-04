@@ -1,0 +1,127 @@
+// [INPUT]: watch-session.test.py 提取 Watcher；本夹具替换工作区、子进程、更新器与时钟。
+// [OUTPUT]: 为各会话场景输出子进程派发顺序。
+// [POS]: 监听器会话和更新调度的隔离场景。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+enum Sim {
+    static let base = Date(timeIntervalSince1970: 0)
+    static var time = 0
+    static var now: Date { base.addingTimeInterval(Double(time)) }
+    static var auto = true
+    static var events: [Int: [() -> Void]] = [:]
+    static var launches: [String] = []
+    static var processes: [SimProcess] = []
+    static func immediate(_ cb: () -> Void) { cb() }
+    static func after(_ s: Int, _ cb: @escaping () -> Void) { events[time+s,default:[]].append(cb) }
+    static func timer(withTimeInterval sec:Double, repeats:Bool, block:@escaping (Timer)->Void)->Timer {
+        let token=Timer(timeInterval:sec,repeats:false){_ in}
+        func fire() { block(token); if repeats { after(Int(sec),fire) } }
+        after(Int(sec),fire); return token
+    }
+    static func advance(_ end:Int) {
+        while let n=events.keys.min(), n<=end {
+            time=n
+            let work=events.removeValue(forKey:n)!
+            for run in work { run() }
+        }
+        time=end
+    }
+}
+enum NodeRuntime { static func find(preferred:String,support:URL)->String? {preferred} }
+final class NSRunningApplication {
+    var isTerminated=false
+    let processIdentifier:pid_t
+    var bundleIdentifier:String?="com.netease.163music"
+    var bundleURL:URL?=URL(fileURLWithPath:"/Applications/NetEaseMusic.app")
+    var launchDate:Date?=Sim.now
+    static var apps:[NSRunningApplication]=[]
+    init(_ pid:pid_t){ processIdentifier=pid }
+    static func runningApplications(withBundleIdentifier id:String)->[NSRunningApplication] {apps.filter{$0.bundleIdentifier==id}}
+}
+final class NSWorkspace {
+    static let shared=NSWorkspace()
+    static let didLaunchApplicationNotification=Notification.Name("didLaunch")
+    static let applicationUserInfoKey="application"
+    let notificationCenter=NotificationCenter()
+}
+final class SimProcess {
+    var executableURL:URL?, arguments:[String]?, standardOutput:Pipe?
+    var terminationHandler:((SimProcess)->Void)?
+    var isRunning=false
+    var terminationStatus:Int32=0
+    var writer:FileHandle?
+    func run() throws {
+        let args=arguments ?? []
+        Sim.launches.append(args[2]+(args.contains("--existing") ? " existing":""))
+        writer=FileHandle(fileDescriptor:dup(standardOutput!.fileHandleForWriting.fileDescriptor),closeOnDealloc:true)
+        Sim.processes.append(self)
+        isRunning=true
+    }
+    func finish(_ output:String,_ code:Int32) {
+        writer?.write(Data(output.utf8));try? writer?.close();isRunning=false;terminationStatus=code
+        terminationHandler?(self)
+    }
+    func terminate(){finish("",0)}
+}
+final class Updater {
+    var checks:[Int]=[], applies=0, fails=false, ready=false
+    func prepare(automatic:Bool) {}
+    func check() throws {checks.append(Sim.time);if fails {throw NSError(domain:"fixture",code:1)}}
+    func fail(_ e:Error){}
+    func apply() throws -> String? {if ready {applies+=1};return nil}
+}
+let mode=CommandLine.arguments[1],u=Updater(),a=NSRunningApplication(123),b=NSRunningApplication(456)
+private let watcher=Watcher(node:URL(fileURLWithPath:"/usr/bin/true"),script:"/fixture/apply-fonts.mjs",updater:u)
+func emit(_ a:NSRunningApplication){
+    NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.didLaunchApplicationNotification,object:nil,userInfo:[NSWorkspace.applicationUserInfoKey:a])
+}
+var outcome=""
+switch mode {
+case "same-pid", "reopened", "reopened-reused", "failed-same", "success-same":
+    watcher.start()
+    NSRunningApplication.apps=[a];emit(a)
+    Sim.advance(3)
+    let next = NSRunningApplication(mode == "same-pid" ? 123 : 456)
+    if mode == "reopened-reused" { next.launchDate = Sim.now.addingTimeInterval(1) }
+    if mode != "failed-same" && mode != "success-same" {
+        NSRunningApplication.apps=[next];emit(next)
+    }
+    let output = mode.hasPrefix("reopened") ? "WATCHED_PID 456\nATTACHED_PID 456 3\n" :
+        mode == "failed-same" ? "" : "WATCHED_PID 123\nATTACHED_PID 123\n"
+    Sim.processes[0].finish(output, mode == "failed-same" ? 1 : 0)
+    emit(NSRunningApplication.apps[0])
+    outcome=Sim.launches.joined(separator:",")
+case "cold","snapshot","impostor","other-path","terminated","old-repeat","switch","busy","early-fail","late":
+    if mode=="snapshot"{ NSRunningApplication.apps=[a] }
+    watcher.start()
+    if mode=="impostor"{a.bundleIdentifier="fixture.other"}
+    if mode=="other-path"{a.bundleURL=URL(fileURLWithPath:"/other/NetEaseMusic.app")}
+    if mode=="terminated"{a.isTerminated=true}
+    NSRunningApplication.apps=[a];emit(a)
+    if mode=="old-repeat"{emit(a)}
+    if mode=="busy"{NSRunningApplication.apps=[b];emit(b)}
+    if mode=="switch" || mode=="early-fail"{
+        NSRunningApplication.apps=[b];emit(b)
+        Sim.processes[0].finish(mode=="switch" ? "WATCHED_PID 123\nATTACHED_PID 123\n":"",mode=="switch" ? 0:1)
+    }
+    if mode=="late"{Sim.processes[0].finish("WATCHED_PID 123\n",1);emit(a)}
+    outcome=Sim.launches.joined(separator:",")
+case "manual-off","first","six-hours","retry":
+    Sim.auto=mode != "manual-off";u.fails=mode=="retry";watcher.start()
+    Sim.advance(["manual-off":1800,"first":20,"six-hours":21620,"retry":1820][mode]!)
+    outcome=u.checks.map(String.init).joined(separator:",")
+case "no-worker-exit","worker-exit","busy-apply","timer-fallback","ready-on-boot":
+    Sim.auto=mode=="busy-apply";u.ready=true
+    if mode != "ready-on-boot"{NSRunningApplication.apps=[a]}
+    watcher.start()
+    if mode=="no-worker-exit" || mode=="timer-fallback"{Sim.processes[0].finish("",0)}
+    if mode != "busy-apply" && mode != "ready-on-boot" {
+        NSRunningApplication.apps=[]
+        NSWorkspace.shared.notificationCenter.post(name:Notification.Name("didTerminate"),object:nil,userInfo:[NSWorkspace.applicationUserInfoKey:a])
+    }
+    if mode=="worker-exit"{Sim.processes[0].finish("WATCHED_PID 123\n",0)}
+    if mode=="busy-apply"{Sim.advance(20)}
+    if mode=="timer-fallback"{Sim.advance(1800)}
+    outcome=String(u.applies)
+default:fatalError(mode)
+}
+print("RESULT="+outcome)
