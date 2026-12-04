@@ -2,6 +2,8 @@
 
 原名 HyperLyrics。应用标识 io.github.hypersheep1.hyperlyrics、登录项标签、部署目录和页面的 hl- 前缀属于内部标识，沿用旧名。改动它们会使已部署的登录项、目录与卸载失配。
 
+网易云 3.1.12 的网页内核是 Chromium 116，测试用的系统 Chrome 远比它新。注入的页面代码与样式只用 Chromium 116 支持的写法。例如 background-clip:text 必须同时写 -webkit- 前缀，未加前缀的写法到 Chromium 120 才支持。tests/host-compat.test.mjs 检查这一条。
+
 macOS 14+ · AppKit · WebGL · LaunchServices · launchd · Node.js 22+ · Chromium DevTools Protocol
 
 <directory>
