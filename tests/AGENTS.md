@@ -3,7 +3,10 @@
 > L2 | Parent: ../AGENTS.md
 
 - `injection.test.mjs` 用正式页面源码检查两种启动时机的故障隔离、去重和等长样式表更新。
-- `host-compat.test.mjs` 扫描正式注入源码。每条 background-clip:text 都要在同一条规则里带 -webkit- 前缀，网易云的 Chromium 116 不认未加前缀的写法。
+- `host-compat.test.mjs` 检查正式注入源码的 Chromium 116 兼容写法及 CSS 过滤对照。允许同一规则内有效的 `-webkit-background-clip:text` 后备。
+- `compat-css.mjs` 从注入模板提取 CSS。静态扫描与回环响应过滤共用已确认的版本规则。
+- `run-browser.mjs` 启动本机 Chromium，用独立配置和回环端口运行全部 HTML 夹具。每格记录实测视口、媒体偏好、异常、日志和断言。标准输出为 JSON，标准错误输出进度。
+- `fallback-clip.html` 使用正式逐词后备样式。用矩阵入口读取截图，确认亮字形及黑色空白同时存在。
 - `official-paths.test.mjs` 在临时目录模拟 App Store 新装的 NeteaseMusic.app，检查官方目录与主程序还原成磁盘拼写。目录缺失时保留原路径。
 - `update-bridge.test.mjs` 检查包内版本读取、旧副本状态的处理、连接与问候时推送、状态文件替换后推送给所有页面，以及检查请求的转交。
 - `updater.test.swift` 用假传输层和临时签名应用检查版本比较、暂存、原子替换、校验和不符、标识不符、同版本、HTTP 资产地址与部署锁占用。build.zsh 在编译助手前把它与 src/updater.swift 一起编译运行。
@@ -17,5 +20,14 @@
 
 - `live-smoke.mjs` 独占巡检已运行的官方网易云。只连接官方主进程持有的回环端口与唯一的 `orpheus:` 页面。运行 `node tests/live-smoke.mjs` 将 JSON 输出到指定证据文件。先只读采样，再逐格核对样式、页面错误、控件、歌词和顶部标签。每格恢复后核对视图、媒体特性与窗口读数。原生模式菜单或双向按钮缺少可核验语义时跳过该操作。闲置基于现场指针位置。报告区分页内版本与磁盘部署版本，缺少部分填色词时说明没有像素样本。浏览器性能域只提供主线程计数。巡检失败或恢复不一致时退出码为 1。
 - `live-smoke-fixture.mjs` 运行 `node tests/live-smoke-fixture.mjs <已有 Chrome 可执行文件> <隔离输出目录>`。使用独立配置和回环页面，保存正常、白块与闲置缺陷、切换后异常三组 JSON 和适用的 PNG。检查正例全绿、经典模式闲置对照通过、模拟缺陷有预期红例，以及媒体特性、原生模式、歌词设置与窗口恢复。
+
+## 浏览器矩阵
+
+在仓库根目录运行 `node tests/run-browser.mjs`。默认用系统 Chrome，跑两种动效和常规、窄、矮视口。
+用 `node tests/run-browser.mjs fallback-clip --compat both --motion reduce --viewport 360x760` 单独对照像素。
+设置 `MELO_CHROME116` 为本机旧版浏览器可执行文件，再加 `--engine chromium116` 跑原生 116。
+重复 `--engine` 对照多引擎。自定义 Chromium 路径用 `--browser`。用 `--help` 查询尺寸、端口及超时选项。
+用 `--artifacts` 保存像素夹具 PNG。退出码 0 表示全部格通过。
+`--compat 116` 过滤响应内的 CSS 模板、样式块和样式表。原生 116 用于检查解析及运行行为。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
