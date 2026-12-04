@@ -1,8 +1,8 @@
 <!doctype html>
 <!--
   [INPUT]: 回环矩阵提供正式注入源码。Chromium 提供 DOM 与 CSSOM。
-  [OUTPUT]: 检查初始化、动态插入和属性变更时的内联字体。检查图标字体和后备栈。
-  [POS]: 在独立页面内运行字体注入。
+  [OUTPUT]: 检查初始化、动态插入和属性变更时的内联字体。检查图标字体和后备栈。核对封面、逐词和背景的注入依赖。
+  [POS]: 在独立页面内验证当前页和新文档的注入。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
 <html lang="zh-CN">
@@ -21,6 +21,57 @@ async function inPage(run) {
   document.body.append(frame);
   try { await run(frame.contentWindow,frame.contentDocument); }
   finally { frame.remove(); }
+}
+
+async function verifyEntry(delayed) {
+  await inPage(async (win,doc)=>{
+    const body=doc.body;
+    const cover='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%224%22 height=%224%22%3E%3Crect width=%224%22 height=%224%22 fill=%22red%22/%3E%3C/svg%3E';
+    body.innerHTML=`<main class="VinylPageContainer_test">
+      <section class="VinylPageLayoutContainer_test">
+        <div data-testid="tid_vinylcover_cover"><img src="${cover}"></div>
+        <div class="display"><div class="TrackDisplayContainer_test">
+          <div class="area lyric-mode" style="height:300px"><ul class="lyric">
+            <li class="line" data-time="1"><p>第一句</p></li>
+          </ul></div>
+        </div></div>
+      </section>
+      <div class="page-footer">
+        <div class="slider-vinyl"><div class="track"></div><input type="range" max="100" step=".1" value="1.5"></div>
+        <div class="vinyl-page-bar-wrapper"><div class="middle"></div></div>
+      </div>
+    </main>`;
+    const playing={resourceTrackId:'7',playingState:1,playingVolume:.2,playingMode:'playOrder'};
+    body.querySelector('.middle').__reactFiberTest={memoizedProps:{store:{
+      getState:()=>({playing}),subscribe:()=>()=>{},dispatch(){},
+    }}};
+    const greetings=[];
+    win.hlMenuRequest=value=>greetings.push('menu:'+value);
+    win.hlUpdateRequest=value=>greetings.push('update:'+value);
+    win.fetch=async url=>{
+      if(!url.includes('/api/song/lyric/')) throw Error('意外请求 '+url);
+      return {json:async()=>({yrc:{lyric:'[1000,3000](1000,3000,0)第一句'}})};
+    };
+    if(delayed) body.remove();
+    inject(win);
+    if(delayed) {
+      check(!doc.getElementById('hl-playback-style') && !greetings.length,'新文档在 body 就绪前挂载');
+      doc.documentElement.append(body);
+      doc.dispatchEvent(new win.Event('DOMContentLoaded'));
+    }
+    const name=delayed?'新文档':'当前页';
+    const deadline=performance.now()+1500;
+    const art=()=>body.querySelector('.hl-artwork')?.style.getPropertyValue('--hl-art-image');
+    const word=()=>body.querySelector('.hl-words :is(.hl-phrase,.hl-word)');
+    while(!win.__hlFailures?.length && !(art() && word()) && performance.now()<deadline) await paint();
+    const readings={failures:[...win.__hlFailures],cover:Boolean(art()),word:Boolean(word()),
+      background:Boolean(doc.getElementById('hl-backdrop-style')),greetings};
+    console.log(name,JSON.stringify(readings));
+    check(!readings.failures.length,name+'注入失败 '+JSON.stringify(readings.failures));
+    check(readings.cover && readings.word && readings.background,name+'缺少封面、逐词或背景 '+JSON.stringify(readings));
+    check(greetings.join(',')==='menu:hello,update:hello',name+'缺少桥接问候');
+    check(typeof win.__hlBeatClock==='function' && win.__hlBeatClock(win.performance.now())?.track==='7',name+'未接上宿主播放时钟');
+  });
 }
 
 try {
@@ -65,8 +116,10 @@ try {
     check(after[0]===before[0] && font('similar').startsWith('system-ui'),'单一图标字体或相似名称对照失败');
     check(after.every((family,i)=>family===before[i]),'误改图标字体栈 '+JSON.stringify({before,after}));
   });
+  await verifyEntry(false);
+  await verifyEntry(true);
   result.dataset.status='passed';
-  result.textContent='内联字体与图标字体栈均通过';
+  result.textContent='字体及两条页面注入路径均通过';
 } catch(error) {
   result.dataset.status='failed';
   result.textContent=error.message;
