@@ -1,6 +1,6 @@
 #!/bin/zsh
 # [INPUT]: LaunchServices 启动此脚本。single-dock health 提供已识别登录项的运行状态。
-# [OUTPUT]: 监听器正在运行时打开官方窗口。其余情况启动字体客户端。
+# [OUTPUT]: 监听器正在运行时打开官方窗口。其余情况用首个通过版本校验的 Node 启动字体客户端。
 # [POS]: 连接 Info.plist 和 Resources/apply-fonts.mjs。模块说明见源码 src/AGENTS.md。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 
@@ -13,12 +13,18 @@ resources="${0:A:h:h}/Resources"
 if [[ ! -d /Applications/NetEaseMusic.app ]]; then
   result="请先将官方网易云音乐安装到 /Applications/NetEaseMusic.app。"
   launch_result=1
-elif command -v node >/dev/null; then
-  result="$(node "$resources/apply-fonts.mjs" 2>&1)"
-  launch_result=$?
 else
   result="启动器需要 Node.js 22 或更新版本。"
   launch_result=1
+  for dir in "${path[@]}"; do
+    candidate="$dir/node"
+    if [[ $candidate == /* && -f $candidate && -x $candidate ]] &&
+        "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+      result="$("$candidate" "$resources/apply-fonts.mjs" 2>&1)"
+      launch_result=$?
+      break
+    fi
+  done
 fi
 
 if (( launch_result != 0 )); then

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: NSWorkspace 提供启动和退出事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
- * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
+ * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。每次派发前校验 Node 版本，失效时重新查找，找不到时写日志并正常退出。
  *           启动 20 秒后检查。成功后隔 6 小时，失败后隔 30 分钟。有更新器时提供 SIGUSR1 手动检查。无更新器时忽略该信号。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
  * [POS]: 登录项空闲时等候事件。监听器按派发时的 PID 和启动时间去重。只有接管成功的重开会话能替换该身份。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -106,7 +106,7 @@ private final class Watcher {
         attempted = session
         let child = Process()
         let output = Pipe()
-        if !FileManager.default.isExecutableFile(atPath: node.path) { node = resolveNode(node.path, script: script) }
+        node = resolveNode(node.path, script: script)
         child.executableURL = node
         var arguments = [script, "--watch-pid", String(session.pid)]
         if snapshot && (session.launched ?? started) <= started { arguments.append("--existing") }

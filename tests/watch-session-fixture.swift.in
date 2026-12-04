@@ -67,7 +67,11 @@ enum SimClock {
     }
     static var now: Instant { Instant(time: .seconds(Sim.time)) }
 }
-enum NodeRuntime { static func find(preferred:String,support:URL)->String? {preferred} }
+enum NodeRuntime {
+    static var validPreferred = true
+    static func usable(_ path: String) -> Bool { validPreferred }
+    static func find(preferred: String, support: URL) -> String? { validPreferred ? preferred : "/fixture/new-node" }
+}
 final class NSRunningApplication {
     var isTerminated=false
     let processIdentifier:pid_t
@@ -136,6 +140,16 @@ case "no-updater-signal", "updater-signal":
     }
     outcome = (Sim.ignored.contains(SIGUSR1) ? "ignored" : "default") + "," +
         (Sim.updateFlags == [true] ? "enabled" : "readonly")
+case "runtime-replaced":
+    watcher.start()
+    NSRunningApplication.apps = [a]
+    emit(a)
+    Sim.processes[0].finish("", 0)
+    Sim.drain()
+    NodeRuntime.validPreferred = false
+    NSRunningApplication.apps = [b]
+    emit(b)
+    outcome = Sim.processes.last!.executableURL!.path
 case "same-pid", "reopened", "reopened-reused", "failed-same", "success-same":
     watcher.start()
     NSRunningApplication.apps=[a];emit(a)

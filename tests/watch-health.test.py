@@ -126,7 +126,7 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None, pri
     write(release / 'Contents/MacOS/watch-player', '', True)
     write(installed / 'Contents/Resources/apply-fonts.mjs', '')
     node = home / '.local/bin/node'
-    write(node, '#!/bin/sh\nif [ "$1" = -v ]; then echo v22.0.0; else echo node > "$WATCH_FIXTURE/finder"; fi\n', True)
+    write(node, '#!/bin/sh\nif [ "$1" = -v ]; then echo v22.0.0; elif [ "$1" != -e ]; then echo node > "$WATCH_FIXTURE/finder"; fi\n', True)
     owner = support / 'HyperLyrics.app' if legacy else installed
     agent = home / 'Library/LaunchAgents' / (label + '.watch.plist')
     watch_args = [str(owner / 'Contents/MacOS/watch-player'), str(node), str(owner / 'Contents/Resources/apply-fonts.mjs')]
@@ -137,7 +137,8 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None, pri
     if prepare and verb != 'install':
         prepare(root, home, support, agent, official, release)
     if verb == 'finder':
-        text = (src / 'launch').read_text()
+        text = (src / 'launch').read_text().replace('/opt/homebrew/bin', str(root / 'opt/bin'))
+        text = text.replace('/usr/local/bin', str(root / 'local/bin'))
         for system, stub in [('/bin/launchctl', 'legacy-print'), ('/usr/bin/open', 'open'), ('/usr/bin/osascript', 'alert')]:
             text = text.replace(system, str(root / stub))
         text = text.replace('/Applications/NetEaseMusic.app', str(official))
@@ -311,4 +312,12 @@ for args, exists, contains in [({}, False, False), ({'existing': True}, True, Fa
     check('I28 安装失败后日志目录 ' + str(args), run('', 'install', prime=False,
           prepare=lambda *paths: failed_registration(*paths, **args), inspect=log_directory_result),
           (False, exists, contains, True))
+def finder_runtime(root, home, support, agent, official, release, *, fallback):
+    write(home / '.local/bin/node', '#!/bin/sh\nif [ "$1" = -e ]; then exit 1; fi\necho old > "$WATCH_FIXTURE/finder"\n', True)
+    if fallback:
+        write(root / 'opt/bin/node', '#!/bin/sh\nif [ "$1" = -e ]; then exit 0; fi\necho fallback > "$WATCH_FIXTURE/finder"\n', True)
+
+for fallback in [False, True]:
+    check('I31 Finder Node ' + str(fallback), run('', 'finder',
+          prepare=lambda *paths: finder_runtime(*paths, fallback=fallback)), ('fallback' if fallback else 'alert', []))
 sys.exit(bool(failures))
