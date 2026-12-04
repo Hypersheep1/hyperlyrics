@@ -17,7 +17,7 @@
 
 - macOS 14 或更高版本，Apple Silicon 或 Intel 芯片均可。
 - 官方网易云音乐已安装在「应用程序」文件夹，官网安装包和 App Store 版本都可以。路径是 `/Applications/NetEaseMusic.app`，App Store 新装的版本显示为 `NeteaseMusic.app`。
-- 从 [Releases](https://github.com/Hypersheep1/melolyrics/releases/latest) 下载 `MeloLyrics-1.0.4-macOS-universal.zip`，也可以直接[下载 v1.0.4 发布包](https://github.com/Hypersheep1/melolyrics/releases/download/v1.0.4/MeloLyrics-1.0.4-macOS-universal.zip)。不要使用仓库页面绿色按钮中的「Download ZIP」，那是源码，不含 `MeloLyrics.app`。
+- 从 [Releases](https://github.com/Hypersheep1/melolyrics/releases/latest) 下载 `MeloLyrics-1.0.5-macOS-universal.zip`，也可以直接[下载 v1.0.5 发布包](https://github.com/Hypersheep1/melolyrics/releases/download/v1.0.5/MeloLyrics-1.0.5-macOS-universal.zip)。不要使用仓库页面绿色按钮中的「Download ZIP」，那是源码，不含 `MeloLyrics.app`。
 - 在「访达」中双击 ZIP 解压。确认解压文件夹中有 `MeloLyrics.app`、`Install.command` 和 `Uninstall.command`。
 - （可选）校验下载文件：在「终端」输入 `shasum -a 256 `（末尾留一个空格），把 ZIP 拖进窗口，按回车。输出应与 Releases 页面上 `.sha256` 文件的内容一致。
 
@@ -61,7 +61,7 @@
 3. 把解压文件夹拖进终端窗口，按回车。完整命令类似：
 
    ```sh
-   xattr -dr com.apple.quarantine ~/Downloads/MeloLyrics-1.0.4-macOS-universal
+   xattr -dr com.apple.quarantine ~/Downloads/MeloLyrics-1.0.5-macOS-universal
    ```
 
 4. 重新双击 **Install.command**。

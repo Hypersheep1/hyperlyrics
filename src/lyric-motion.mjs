@@ -2,6 +2,7 @@
  * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
  * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
  * [POS]: 播放页按帧绘制，离开后每半秒探测一次。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
+ *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
@@ -26,8 +27,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     [data-hl-layout] .hl-words {position:relative;display:block;pointer-events:none;color:#ffffff59;}
     [data-hl-layout] .hl-words > [data-fill="lit"] {color:white;}
     [data-hl-layout] .hl-phrase[data-fill="partial"]:not([data-drawn]) {
-      color:transparent;background-image:linear-gradient(90deg,white var(--hl-front),#ffffff59 var(--hl-front));background-clip:text;}
-    [data-hl-layout] .hl-word[data-fill="partial"]:not([data-drawn]) {background:linear-gradient(to right,white var(--lit),transparent var(--lit));background-clip:text;}
+      color:transparent;background-image:linear-gradient(90deg,white var(--hl-front),#ffffff59 var(--hl-front));-webkit-background-clip:text;background-clip:text;}
+    [data-hl-layout] .hl-word[data-fill="partial"]:not([data-drawn]) {background:linear-gradient(to right,white var(--lit),transparent var(--lit));-webkit-background-clip:text;background-clip:text;}
     [data-hl-layout] .hl-words > [data-drawn] {color:transparent;}
     .hl-ink {position:absolute;display:block;white-space:pre;pointer-events:none;}
     :not([data-drawn]) > .hl-ink {display:none;}
