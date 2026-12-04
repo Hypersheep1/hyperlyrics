@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 网易云逐曲节拍、打击乐区间和歌词播放时钟。
+ * [INPUT]: 网易云逐曲节拍（有效缓存或匿名接口）、打击乐区间和歌词播放时钟。
  * [OUTPUT]: createBeatTap 提供 start、stop 和 read。read 复用最近四拍的拍龄与力度数组。
  * [POS]: 背景按播放位置取样。暂停、定位或越过静音边界时清空余震。连续进入鼓段时保留起始拍。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -21,6 +21,8 @@ export function createBeatTap() {
   function setScore(feature) {
     const text = feature?.beat?.downbeatCompressed;
     if (typeof text !== 'string' || !text) return;
+    const times = text.split(',').map(value => value.trim() ? Number(value) : NaN);
+    if (times.some((t,i) => !Number.isFinite(t) || t < 0 || (i && t <= times[i-1]))) return;
     const drum = feature.drumTime, sound = feature.silenceTime;
     const hasDrums = Number.isFinite(drum?.s) && Number.isFinite(drum.e) && drum.e > drum.s;
     const hasSound = Number.isFinite(sound?.s) && Number.isFinite(sound.e) && sound.e > sound.s;
@@ -30,8 +32,6 @@ export function createBeatTap() {
     const bar = feature.beat.beatsPerBar, first = feature.beat.beatFirst;
     beatsPerBar = Number.isInteger(bar) && bar > 1 ? bar : 0;
     firstBeat = Number.isInteger(first) && first >= 1 && first <= bar ? first : 1;
-    const times = text.split(',').map(Number);
-    if (times.some((t,i) => !Number.isFinite(t) || t < 0 || (i && t <= times[i-1]))) return;
     marks = times;
     previousPosition = NaN;
   }
@@ -44,8 +44,8 @@ export function createBeatTap() {
     lastRange = NaN;
     marks = [];
     clearMotion();
-    if (cached) { setScore(cached); return; }
-    if (!/^\d+$/.test(id)) return;
+    setScore(cached);
+    if (marks.length || !/^\d+$/.test(id)) return;
     const task = request = new AbortController();
     const query = new URLSearchParams({c: JSON.stringify([{id:Number(id),v:0}])});
     fetch('https://music.163.com/api/song/feature/detail?' + query, {credentials:'omit', signal:task.signal})
