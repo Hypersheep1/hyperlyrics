@@ -1,6 +1,6 @@
 /**
  * [INPUT]: src/updater.swift。ditto 与 codesign 生成临时的签名应用和发布包。假传输层按地址返回本地数据。
- * [OUTPUT]: 验证暂存、原子替换、缺模块、校验和不符、标识不符、同版本、HTTP 地址与部署锁占用。失败时以非零状态退出。
+ * [OUTPUT]: 验证暂存、原子替换、缺模块、校验和不符、标识不符、同版本、HTTP 地址、暂存复验与部署锁占用。失败时以非零状态退出。
  * [POS]: build.zsh 在编译助手前运行。不联网，只写临时目录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -123,6 +123,46 @@ scenario("incomplete-release") { installed in
     expect(!leftovers.contains { $0.hasPrefix(".download-") }, "24：暂存临时目录没有清理")
 }
 
+scenario("prepare-incomplete") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: [:]))
+    try makeApp(at: updater.staged, version: "1.0.4", complete: false)
+    updater.prepare(automatic: true)
+    expect(status(updater)["state"] as? String == "idle", "H3：启动把缺普通模块的暂存包标为就绪")
+}
+
+scenario("reuse-incomplete") { installed in
+    var files = try release("1.0.4")
+    files = files.filter { $0.key == Updater.feed.absoluteString }
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: files))
+    try makeApp(at: updater.staged, version: "1.0.4", complete: false)
+    expect((try? updater.check()) == nil && status(updater)["state"] as? String != "ready", "H3：检查复用了缺普通模块的暂存包")
+}
+
+scenario("reuse-complete") { installed in
+    let files = try release("1.0.4").filter { $0.key == Updater.feed.absoluteString }
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: files))
+    try makeApp(at: updater.staged, version: "1.0.4")
+    updater.prepare(automatic: true)
+    expect(status(updater)["latest"] as? String == "1.0.4", "H3：启动没有保留完整暂存包")
+    expect(try updater.check() == "1.0.4", "H3：完整暂存包不能直接复用")
+}
+
+scenario("apply-incomplete") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: [:]))
+    try makeApp(at: updater.staged, version: "1.0.4", complete: false)
+    updater.write("ready", latest: "1.0.4")
+    expect((try? updater.apply()) == nil && Updater.version(of: installed) == "1.0.3", "H3：替换前应拒绝缺普通模块的暂存包")
+    expect(status(updater)["state"] as? String == "failed", "H3：被拒绝的暂存包仍显示就绪")
+}
+
+scenario("installed-version-changed") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: [:]))
+    try makeApp(at: updater.staged, version: "1.0.4")
+    try fm.removeItem(at: installed)
+    try makeApp(at: installed, version: "1.0.5")
+    expect(try updater.apply() == nil && Updater.version(of: installed) == "1.0.5", "H3：替换前应以现有版本为准")
+}
+
 try? fm.removeItem(at: sandbox)
-if failures.isEmpty { print("updater：版本比较与 7 个场景全部通过") }
+if failures.isEmpty { print("updater：版本比较与 12 个场景全部通过") }
 else { FileHandle.standardError.write(Data(("updater 失败：\n" + failures.joined(separator: "\n") + "\n").utf8)); exit(1) }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReleaseTransport 取回 GitHub 最新发布与资产。CryptoKit、ditto、codesign 校验发布包。部署目录锁与 single-dock 共用。
- * [OUTPUT]: Updater 查询新版，核对必需程序与模块及签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。
+ * [OUTPUT]: Updater 查询新版，核对必需程序与模块及签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。
  *           GitHubTransport 只走 HTTPS，重定向也不得降级。
  * [POS]: watch-player 的更新层，不含定时与进程状态。只替换后台副本，不改登录项、Node 与 Dock。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -115,7 +115,7 @@ final class Updater {
         if let entries = try? fm.contentsOfDirectory(atPath: root.path) {
             for name in entries where name.hasPrefix(".download-") { try? fm.removeItem(at: root.appendingPathComponent(name)) }
         }
-        if let next = Updater.version(of: staged), Updater.newer(next, than: version) { write("ready", latest: next); return }
+        if let next = readyVersion() { write("ready", latest: next); return }
         discardStaged()
         write(automatic ? "idle" : "off")
     }
@@ -130,7 +130,7 @@ final class Updater {
             write("current", latest: release.version)
             return nil
         }
-        if Updater.version(of: staged) != release.version {
+        if readyVersion() != release.version {
             write("downloading", latest: release.version)
             try stage(release)
         }
@@ -214,13 +214,34 @@ final class Updater {
         return next
     }
 
+    private func readyVersion() -> String? {
+        guard let next = try? validatedVersion(of: staged), Updater.newer(next, than: version) else { return nil }
+        return next
+    }
+
     /// 用暂存版原子替换后台副本，返回新版本。调用方保证网易云与字体脚本均未运行。
     func apply() throws -> String? {
-        guard let next = Updater.version(of: staged), Updater.newer(next, than: version) else { discardStaged(); return nil }
+        guard (try? fm.attributesOfItem(atPath: staged.path)) != nil else { return nil }
         let fd = open(support.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard fd >= 0 else { throw UpdateFailure("无法打开部署目录：" + support.path) }
         defer { close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw UpdateFailure("安装或卸载正在进行，稍后再替换。") }
+        guard let current = Updater.version(of: installed) else {
+            throw UpdateFailure("无法读取替换前的后台副本版本：" + installed.path)
+        }
+        let next: String
+        do {
+            next = try validatedVersion(of: staged)
+        } catch {
+            discardStaged()
+            write("failed", message: String(describing: error))
+            throw error
+        }
+        guard Updater.newer(next, than: current) else {
+            discardStaged()
+            write("current", latest: current)
+            return nil
+        }
         guard renamex_np(staged.path, installed.path, UInt32(RENAME_SWAP)) == 0 else {
             throw UpdateFailure("替换后台副本失败：" + String(cString: strerror(errno)))
         }
