@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 序列化正式歌词渲染器，注入原生歌词列表、合成 YRC 和播放器时钟。
-  [OUTPUT]: 核对重复句的逐词归属、希腊词尾匹配、实际定位指令、时间索引、前奏键盘入口、暂停恢复与滑块量化。
+  [OUTPUT]: 核对重复句的逐词归属、希腊词尾匹配、实际定位指令、时间索引、前奏键盘入口、暂停恢复、滑块量化与双向后备填色。
   [POS]: 每个用例使用独立文档。逐项记录实测值，保留同批对照结果。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -24,7 +24,7 @@ async function test(id, expected, run) {
   }
 }
 
-async function fixture({lines, yrc=[], at=5, step='any', precise=true}, verify) {
+async function fixture({lines, yrc=[], at=5, step='any', precise=true, unmeasurable=false}, verify) {
   const frame=document.createElement('iframe');
   frame.width=460;
   frame.height=500;
@@ -55,7 +55,8 @@ async function fixture({lines, yrc=[], at=5, step='any', precise=true}, verify) 
       line.append(paragraph);
       list.append(line);
     }
-    const response=async()=>({json:async()=>({yrc:{lyric:yrc.map(([ms,text])=>`[${ms},500](${ms},500,0)${text}`).join('\n')}})});
+    const response=async()=>({json:async()=>({yrc:{lyric:yrc.map(([ms,text,duration=500])=>`[${ms},${duration}](${ms},${duration},0)${text}`).join('\n')}})});
+    if(unmeasurable) win.Range.prototype.getClientRects=()=>[];
     win.Function('location','fetch','host','('+installLyricMotion+')('+createWordEmphasis+',host)')(
       {protocol:'orpheus:'},response,createHostAdapter());
     const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
@@ -167,6 +168,21 @@ for(const [id,text,timing] of [
   await test(id,text,()=>fixture({lines:[[0,text]],yrc:[[0,timing]],at:.2},
     ({active})=>[...active()?.querySelectorAll('.hl-words > span')||[]].map(word=>
       [...word.childNodes].filter(node=>node.nodeType===3).map(node=>node.textContent).join('')).join('')));
+}
+
+for(const [id,dir,text,angle] of [['L50','rtl','سلام','270deg'],['L51','ltr','home','90deg']]) {
+  for(const duration of [500,3000]) {
+    await test(id+' 后备 '+duration,[dir,'partial',angle,'text'],()=>fixture({
+      lines:[[0,text]],yrc:[[0,text,duration]],at:duration/3000,unmeasurable:true
+    },({win,doc,active})=>{
+      doc.documentElement.dir='rtl';
+      active().querySelector('p').dir=dir;
+      const word=active().querySelector('.hl-words > span'), style=win.getComputedStyle(word);
+      const gradient=style.backgroundImage.includes('to right')?'90deg':
+        style.backgroundImage.includes('to left')?'270deg':style.backgroundImage.match(/linear-gradient\(([^,]+)/)?.[1];
+      return [style.direction,word.dataset.fill,gradient,style.webkitBackgroundClip];
+    }));
+  }
 }
 
 const result=document.querySelector('#result');

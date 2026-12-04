@@ -1,8 +1,7 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
  * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。前奏保留键盘入口。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
- * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。希腊语两种小写 sigma 使用同一匹配键。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
- *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
+ * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。希腊语两种小写 sigma 使用同一匹配键。播放时钟决定选中行。后备填色继承 dir，保留 Chromium 116 的裁剪前缀。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
@@ -24,11 +23,13 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       grid-column:1/-1;grid-row:2;width:100%;height:100%;min-height:0;box-sizing:border-box;}
     [data-hl-layout] .hl-layout-select {grid-column:2;grid-row:1;justify-self:end;max-width:100%;}
     [data-hl-layout="portrait"] [class^="TrackDisplayContainer_"] {row-gap:2px;}
+    [dir="rtl"] {--hl-fallback-angle:270deg;}
+    [dir="ltr"] {--hl-fallback-angle:90deg;}
     [data-hl-layout] .hl-words {position:relative;display:block;pointer-events:none;color:#ffffff59;}
     [data-hl-layout] .hl-words > [data-fill="lit"] {color:white;}
     [data-hl-layout] .hl-phrase[data-fill="partial"]:not([data-drawn]) {
-      color:transparent;background-image:linear-gradient(90deg,white var(--hl-front),#ffffff59 var(--hl-front));-webkit-background-clip:text;background-clip:text;}
-    [data-hl-layout] .hl-word[data-fill="partial"]:not([data-drawn]) {background:linear-gradient(to right,white var(--lit),transparent var(--lit));-webkit-background-clip:text;background-clip:text;}
+      color:transparent;background-image:linear-gradient(var(--hl-fallback-angle,90deg),white var(--hl-front),#ffffff59 var(--hl-front));-webkit-background-clip:text;background-clip:text;}
+    [data-hl-layout] .hl-word[data-fill="partial"]:not([data-drawn]) {background:linear-gradient(var(--hl-fallback-angle,90deg),white var(--lit),transparent var(--lit));-webkit-background-clip:text;background-clip:text;}
     [data-hl-layout] .hl-words > [data-drawn] {color:transparent;}
     .hl-ink {position:absolute;display:block;white-space:pre;pointer-events:none;}
     :not([data-drawn]) > .hl-ink {display:none;}
