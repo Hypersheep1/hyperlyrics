@@ -1,0 +1,58 @@
+<!doctype html>
+<!--
+  [INPUT]: 回环矩阵提供正式注入源码。Chromium 提供 DOM 与 CSSOM。
+  [OUTPUT]: 检查初始化、动态插入和属性变更时的内联字体。
+  [POS]: 在独立页面内运行字体注入。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>页面注入回归</title>
+<pre id="result">正在验证页面注入…</pre>
+<script type="module">
+import source from './injection-source.mjs';
+
+const result=document.querySelector('#result');
+const check=(ok,message)=>{if(!ok) throw Error(message);};
+const paint=()=>new Promise(requestAnimationFrame);
+const inject=win=>win.Function('location',source)({protocol:'orpheus:'});
+async function inPage(run) {
+  const frame=document.createElement('iframe');
+  document.body.append(frame);
+  try { await run(frame.contentWindow,frame.contentDocument); }
+  finally { frame.remove(); }
+}
+
+try {
+  await inPage(async (win,doc)=>{
+    doc.body.innerHTML=`<p id="long" style="FONT-FAMILY: Arial !important">已有长写</p>
+      <p id="short" style="FoNt : 16px Helvetica">已有简写</p>
+      <p id="control" style="font-family: MiSans">小写对照</p>`;
+    const font=id=>doc.getElementById(id).style.fontFamily;
+    const computedSystem=id=>font(id).startsWith('system-ui');
+    const validBefore=[font('long'),font('short'),font('control')];
+    check(validBefore.join(',')==='Arial,Helvetica,MiSans','CSSOM 未解析测试字体');
+    inject(win);
+    const added=doc.createElement('section');
+    added.innerHTML='<p id="added" style="FONT-FAMILY: Helvetica">新增子节点</p>';
+    doc.body.append(added);
+    const modified=doc.createElement('p');
+    doc.body.append(modified);
+    await paint();
+    modified.setAttribute('style','FONT-FAMILY: Arial');
+    await paint();
+    const readings={long:font('long'),short:font('short'),added:font('added'),
+      control:font('control'),modified:modified.style.fontFamily};
+    console.log(JSON.stringify(readings));
+    check(computedSystem('control') && readings.modified.startsWith('system-ui'),'小写或属性变更对照失败');
+    check(computedSystem('long') && computedSystem('short') && computedSystem('added'),'初始或新增节点漏改内联字体 '+JSON.stringify(readings));
+    check(doc.getElementById('long').style.getPropertyPriority('font-family')==='important','丢失字体声明优先级');
+  });
+  result.dataset.status='passed';
+  result.textContent='初始和动态内联字体均通过';
+} catch(error) {
+  result.dataset.status='failed';
+  result.textContent=error.message;
+}
+</script>
+</html>

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: tests/ 的 HTML 夹具、本机 Chromium 可执行文件和 compat-css.mjs 的 CSS 过滤规则。
+ * [INPUT]: tests/ 的 HTML 夹具、本机 Chromium、CSS 过滤规则和正式页面注入源码。
  * [OUTPUT]: 输出请求的图形后端配置及各引擎、媒体偏好、视口的结果、日志和像素读数。
  * [POS]: 经回环服务器和独立 CDP 会话运行夹具。由浏览器选择图形后端，或显式请求 SwiftShader。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -14,6 +14,8 @@ import { basename, extname, join, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { documentSource } from '../src/apply-fonts.mjs';
+import { playbackStyle } from '../src/playback-style.mjs';
 import { css116, mapStyleTemplates } from './compat-css.mjs';
 
 const root = await realpath(fileURLToPath(new URL('..', import.meta.url)));
@@ -70,6 +72,15 @@ async function serve(request, response) {
     }
     const [, mode, directory, ...parts] = pathName.split('/');
     if (!['native', 'css116'].includes(mode) || !['tests', 'src'].includes(directory)) throw Error();
+    if (directory === 'tests' && parts.join('/') === 'injection-source.mjs') {
+      const filter = css => css116(css).filtered;
+      const playback = playbackStyle({miniIcon:'', transport:'', speakers:''});
+      const source = documentSource(mode === 'css116' ? filter(playback) : playback);
+      const body = mode === 'css116' ? mapStyleTemplates(source, filter) : source;
+      response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end('export default ' + JSON.stringify(body));
+      return;
+    }
     const folder = join(root, directory);
     const path = await realpath(resolve(folder, decodeURIComponent(parts.join('/'))));
     const types = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' };
