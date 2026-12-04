@@ -13,15 +13,17 @@ const source = readFileSync(new URL('../src/apply-fonts.mjs', import.meta.url), 
 const main = source.slice(source.indexOf('async function main()'), source.indexOf('if (process.argv[1]'));
 
 async function startup({ ready = Infinity, close = Infinity, parentGone = Infinity,
-  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false } = {}) {
+  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false, allowCheck = false } = {}) {
   let time = 0;
-  const attempts = [], output = [], selected = [], cleanup = [], waits = [];
+  const attempts = [], output = [], selected = [], cleanup = [], waits = [], signals = [];
+  let requestCheck;
   const pid = 123, port = 3456;
   const target = { type: 'page', id: 'one', url: 'orpheus:fixture',
     webSocketDebuggerUrl: 'ws://127.0.0.1:3456/devtools/page/one' };
   const process = {
-    argv: ['node', 'file', ...standalone ? [] : ['--watch-pid', String(pid), ...existing ? ['--existing'] : []]],
+    argv: ['node', 'file', ...standalone ? [] : ['--watch-pid', String(pid), ...existing ? ['--existing'] : [], ...allowCheck ? ['--update-check'] : []]],
     get ppid() { return time >= parentGone ? 1 : 77; },
+    kill: (...args) => signals.push(args),
     stdout: { write: line => output.push(line.trim()) },
   };
   const bridge = name => ({ connect() {}, stop: () => cleanup.push(name) });
@@ -34,11 +36,12 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
     },
     run: async () => ({ stdout: '3.1.12' }), playerArguments: async () => '',
     localPort: () => wrongPort ? port + 1 : port, pageSource: async () => '',
-    startGlass: () => bridge('glass'), startUpdateBridge: () => bridge('updates'),
+    startGlass: () => bridge('glass'), startUpdateBridge: options => { requestCheck = options.requestCheck; return bridge('updates'); },
     alive: () => time < close && time < 90000, ownsListener: async () => owns,
     fetch: async () => ({ ok: true, json: async () => time >= ready ? [target] : [] }),
     attach: async () => {
       attempts.push(time);
+      requestCheck?.();
       if (attachError) throw new Error('脚本失败');
       return { readyState: 1, close: () => cleanup.push('socket') };
     },
@@ -47,7 +50,7 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
   let error;
   try { await runInNewContext(main + ';main()', context); }
   catch (failure) { error = failure.message; }
-  return { output, attempts, cleanup, waits, error, selected };
+  return { output, attempts, cleanup, waits, error, selected, signals, canCheck: Boolean(requestCheck) };
 }
 
 for (const ready of [0, 20000, 22000]) {
@@ -93,4 +96,16 @@ test('已有无端口会话不进入接管循环', async () => {
 test('接管重开的进程时随成功消息附带启动时间', async () => {
   const result = await startup({ ready: 0, close: 1000, reopened: true });
   assert.deepEqual(result.output, ['WATCHED_PID 456', 'ATTACHED_PID 456 3.125']);
+});
+
+test('H2 仅在监听器明确提供更新能力时将请求交给父进程', async () => {
+  for (const options of [{}, { standalone: true }]) {
+    const result = await startup({ ready: 0, close: 1000, ...options });
+    assert.equal(result.canCheck, false);
+    assert.deepEqual(result.signals, []);
+  }
+  const enabled = await startup({ ready: 0, close: 1000, allowCheck: true });
+  assert.equal(enabled.error, undefined);
+  assert.equal(enabled.canCheck, true);
+  assert.deepEqual(enabled.signals, [[77, 'SIGUSR1']]);
 });

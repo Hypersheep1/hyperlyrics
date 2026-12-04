@@ -4,7 +4,7 @@
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
- * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
+ * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -315,7 +315,9 @@ async function attach(url, source) {
 async function main() {
   if (typeof WebSocket !== 'function') throw new Error('启动器需要 Node.js 22 或更新版本。');
   const options = process.argv.slice(2);
-  if (options.length && (options[0] !== '--watch-pid' || !/^[1-9]\d{0,9}$/.test(options[1] || '') ||
+  const updateCheck = options.at(-1) === '--update-check';
+  if (updateCheck) options.pop();
+  if ((options.length || updateCheck) && (options[0] !== '--watch-pid' || !/^[1-9]\d{0,9}$/.test(options[1] || '') ||
       options.length > 3 || (options.length === 3 && options[2] !== '--existing'))) throw new Error('监听参数无效。');
   const watchPID = Number(options[1]) || 0;
   const parent = process.ppid;
@@ -332,7 +334,11 @@ async function main() {
   const source = await pageSource();
   const glass = startGlass(pid);
   // 只有监听器启动的进程才转交检查请求。手动启动时父进程是启动脚本，信号会结束它。
-  const updates = startUpdateBridge({ requestCheck: watchPID ? () => process.kill(parent, 'SIGUSR1') : null });
+  const updates = startUpdateBridge({
+    requestCheck: updateCheck && parent > 1 ? () => {
+      if (process.ppid === parent) process.kill(parent, 'SIGUSR1');
+    } : null,
+  });
   const sessions = new Map();
   const startupDeadline = Date.now() + 20000;
   let verified = false;

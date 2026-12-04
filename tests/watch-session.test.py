@@ -43,6 +43,7 @@ update_cases = {
     '21 reopened-before-apply': '0,1', '21 unrelated-exit': '0',
     '21 duplicate-exit': '1', '21 still-has-worker': '0,1',
     '22 manual-replaces-deadline': '20,100,21700', '22 manual-off-then-enable': '30,1830',
+    'H2 no-updater-signal': 'ignored,readonly', 'H2 updater-signal': 'ignored,enabled',
     '22 no-overlap': '60,21620', '22 catch-up-once': '20,50000',
 }
 cases = {**session_cases, **(update_cases if '--updates' in sys.argv else {})}

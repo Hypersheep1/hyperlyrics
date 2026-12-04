@@ -10,6 +10,7 @@ enum Sim {
     static var events: [Int: [() -> Void]] = [:]
     static var launches: [String] = []
     static var processes: [SimProcess] = []
+    static var updateFlags: [Bool] = []
     static var main: [() -> Void] = []
     static func enqueue(_ cb: @escaping () -> Void) { main.append(cb) }
     static func drain() { while !main.isEmpty { main.removeFirst()() } }
@@ -92,6 +93,7 @@ final class SimProcess {
     var writer:FileHandle?
     func run() throws {
         let args=arguments ?? []
+        Sim.updateFlags.append(args.contains("--update-check"))
         Sim.launches.append(args[2]+(args.contains("--existing") ? " existing":""))
         writer=FileHandle(fileDescriptor:dup(standardOutput!.fileHandleForWriting.fileDescriptor),closeOnDealloc:true)
         Sim.processes.append(self)
@@ -111,7 +113,7 @@ final class Updater {
     func apply() throws -> String? {applyCalls+=1;if ready {applies+=1;ready=false};return nil}
 }
 let mode=CommandLine.arguments[1],u=Updater(),a=NSRunningApplication(123),b=NSRunningApplication(456)
-private let watcher=Watcher(node:URL(fileURLWithPath:"/usr/bin/true"),script:"/fixture/apply-fonts.mjs",updater:u)
+private let watcher=Watcher(node:URL(fileURLWithPath:"/usr/bin/true"),script:"/fixture/apply-fonts.mjs",updater:mode == "no-updater-signal" ? nil : u)
 func emit(_ a:NSRunningApplication){
     NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.didLaunchApplicationNotification,object:nil,userInfo:[NSWorkspace.applicationUserInfoKey:a])
 }
@@ -122,6 +124,18 @@ func emitExit(_ app: NSRunningApplication) {
 }
 var outcome=""
 switch mode {
+case "no-updater-signal", "updater-signal":
+    Sim.auto = false
+    watcher.start()
+    NSRunningApplication.apps = [a]
+    emit(a)
+    if mode == "updater-signal" {
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.drain()
+        precondition(u.checks == [0])
+    }
+    outcome = (Sim.ignored.contains(SIGUSR1) ? "ignored" : "default") + "," +
+        (Sim.updateFlags == [true] ? "enabled" : "readonly")
 case "same-pid", "reopened", "reopened-reused", "failed-same", "success-same":
     watcher.start()
     NSRunningApplication.apps=[a];emit(a)

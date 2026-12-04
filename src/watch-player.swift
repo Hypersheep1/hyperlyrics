@@ -1,7 +1,7 @@
 /**
  * [INPUT]: NSWorkspace 提供启动和退出事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
  * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
- *           启动 20 秒后检查。成功后隔 6 小时，失败后隔 30 分钟。收到 SIGUSR1 时立即检查。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
+ *           启动 20 秒后检查。成功后隔 6 小时，失败后隔 30 分钟。有更新器时提供 SIGUSR1 手动检查。无更新器时忽略该信号。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
  * [POS]: 登录项空闲时等候事件。监听器按派发时的 PID 和启动时间去重。只有接管成功的重开会话能替换该身份。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -67,6 +67,7 @@ private final class Watcher {
     }
 
     func start() {
+        signal(SIGUSR1, SIG_IGN)
         let events = NSWorkspace.shared.notificationCenter
         let launch = events.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
                                            object: nil, queue: .main) { [self] event in
@@ -109,6 +110,7 @@ private final class Watcher {
         child.executableURL = node
         var arguments = [script, "--watch-pid", String(session.pid)]
         if snapshot && (session.launched ?? started) <= started { arguments.append("--existing") }
+        if updater != nil { arguments.append("--update-check") }
         child.arguments = arguments
         child.standardOutput = output
         child.terminationHandler = { [self] finished in
@@ -154,7 +156,6 @@ private final class Watcher {
         nextCheck = ContinuousClock.now.advanced(by: .seconds(20))
         scheduleUpdateWake()
         // 字体脚本在用户点按「更多」菜单的版本行时发送 SIGUSR1。
-        signal(SIGUSR1, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
         source.setEventHandler { [self] in checkForUpdates() }
         source.resume()
