@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 网易云逐曲节拍、打击乐区间和歌词播放时钟。
  * [OUTPUT]: createBeatTap 提供 start、stop 和 read。read 复用最近四拍的拍龄与力度数组。
- * [POS]: 背景按播放位置取样。暂停、定位或越过静音边界时清空余震。
+ * [POS]: 背景按播放位置取样。暂停、定位或越过静音边界时清空余震。连续进入鼓段时保留起始拍。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function createBeatTap() {
@@ -79,20 +79,29 @@ export function createBeatTap() {
       setScore(cachedScore);
     }
     const pos = scorePosition(clock,now);
-    if (!marks.length || pos < firstMark || pos > lastMark) { clearMotion(); return false; }
+    if (!marks.length) { clearMotion(); return false; }
     const delta = pos - previousPosition;
     const speed = clock.speed;
-    // 暂停、定位、切歌或长时间未绘制后，从当前位置之后第一拍接续。
-    if (!Number.isFinite(delta) || delta < 0 || now - previousRead > 250 ||
-        Math.abs(delta - (now - previousRead) * speed) > 200) {
+    const discontinuous = !Number.isFinite(delta) || delta < 0 || now - previousRead > 250 ||
+      Math.abs(delta - (now - previousRead) * speed) > 200;
+    if (pos < firstMark || pos > lastMark) {
       clearMotion();
+      previousPosition = pos;
+      previousRead = now;
+      return false;
+    }
+    // 连续进入鼓段时从边界起算。定位后从当前位置之后接续。
+    if (discontinuous || previousPosition < firstMark) {
+      if (discontinuous) clearMotion();
       let lo = 0, hi = marks.length;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
-        if (marks[mid] <= pos) lo = mid + 1; else hi = mid;
+        if (discontinuous ? marks[mid] <= pos : marks[mid] < firstMark) lo = mid + 1;
+        else hi = mid;
       }
       nextMark = lo;
-    } else {
+    }
+    if (!discontinuous) {
       while (nextMark < marks.length && marks[nextMark] <= pos) {
         const i = nextMark++;
         const accent = beatsPerBar && (firstBeat - 1 + i) % beatsPerBar === 0;

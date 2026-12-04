@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 向生产检测器传入官方节拍标记与播放时钟。
- * [OUTPUT]: 检查静音、连续两拍的波龄和力度、定位与网络恢复。
+ * [OUTPUT]: 检查鼓段起始拍、静音、连续两拍的波龄和力度、定位与网络恢复。
  * [POS]: 验证背景实际传给着色器的节拍输入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -123,4 +123,25 @@ test('网络中断后接用稍晚到达的官方缓存，下次打开可重试',
   clock.feature=score;tap.read(50);
   clock.position=500;tap.read(110);clock.position=560;assert.ok(lastImpact(tap,170).strength>.3);
   tap.stop();tap.start();tap.read(190);assert.equal(attempts,2);tap.stop();
+});
+
+test('连续跨过鼓段起点时发首拍，定位和暂停恢复时跳过旧拍', () => {
+  const feature={...score,drumTime:{s:500,e:1750}};
+  const clock={track:'42',position:460,speed:1,playing:true,feature};
+  const tap=scoreTap(clock,()=>assert.fail('有效缓存不应请求'));
+  tap.start();
+  const read=(time,position,playing=true)=>{
+    Object.assign(clock,{position,playing});
+    return lastImpact(tap,time);
+  };
+  assert.equal(read(0,460).strength,0);
+  assert.equal(read(20,480).strength,0);
+  const first=read(60,520);
+  assert.ok(first.strength>.5 && Math.abs(first.age-.02)<.001);
+  assert.equal(tap.read(60).waves[3],0,'进鼓段前的拍点仍静音');
+  assert.equal(read(80,0).strength,0);
+  assert.equal(read(100,520).strength,0,'向前定位');
+  assert.equal(read(120,540).strength,0);
+  assert.equal(read(140,480,false).strength,0);
+  assert.equal(read(160,520).strength,0,'暂停后恢复');
 });
