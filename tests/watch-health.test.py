@@ -14,13 +14,16 @@ src = Path(__file__).resolve().parents[1] / 'src'
 work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 native = (src / 'single-dock.swift').read_text()
-first = native.index('let official =')
+first = native.index('let applications =')
+last = native.index('let selectedOfficial =', first)
+native = native[:first] + """let fixture = URL(fileURLWithPath: ProcessInfo.processInfo.environment["WATCH_FIXTURE"]!)
+let applications = fixture
+""" + native[last:]
+first = native.index('let source =')
 last = native.index('let support =', first)
-native = native[:first] + '''let fixture = URL(fileURLWithPath: ProcessInfo.processInfo.environment["WATCH_FIXTURE"]!)
-let official = fixture.appendingPathComponent("NetEaseMusic.app").resolvingSymlinksInPath()
-let source = fixture.appendingPathComponent("Release.app")
+native = native[:first] + """let source = fixture.appendingPathComponent("Release.app")
 let home = fixture.appendingPathComponent("home")
-''' + native[last:]
+""" + native[last:]
 first = native.index('    let proc = Process()')
 last = native.index('\n}', first)
 native = native[:first] + '''    if executable == "/usr/bin/codesign" { return (0, "CDHash=fixture") }
@@ -95,9 +98,13 @@ func fixtureWrite(_ key: CFString, _ list: CFPropertyList, _ domain: CFString) {
 """
 main = work / 'main.swift'
 main.write_text(native)
+official_model = work / 'official-player.swift'
+official_model.write_text((src / 'official-player.swift').read_text()
+                          .replace('NetEaseMusic.app', 'LegacyMusic.app')
+                          .replace('NeteaseMusic.app', 'StoreMusic.app'))
 probe = work / 'probe'
 subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-module-cache-path', str(work / 'modules'),
-                str(main), str(src / 'node-runtime.swift'), '-o', str(probe)], check=True)
+                str(main), str(src / 'node-runtime.swift'), str(official_model), '-o', str(probe)], check=True)
 
 label = 'io.github.hypersheep1.hyperlyrics'
 failures = []
@@ -120,7 +127,7 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None, pri
     support = home / 'Library/Application Support' / label
     installed = support / 'MeloLyrics.app'
     release = root / 'Release.app'
-    official = root / 'NetEaseMusic.app'
+    official = root / 'LegacyMusic.app'
     for app, bundle_id in [(release, label), (installed, label), (official, 'com.netease.163music')]:
         write(app / 'Contents/Info.plist', plistlib.dumps({'CFBundleIdentifier': bundle_id}).decode())
     write(release / 'Contents/MacOS/watch-player', '', True)
@@ -142,8 +149,9 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None, pri
         for system, stub in [('/bin/launchctl', 'legacy-print'), ('/usr/bin/open', 'open'), ('/usr/bin/osascript', 'alert')]:
             text = text.replace(system, str(root / stub))
         text = text.replace('/Applications/NetEaseMusic.app', str(official))
+        text = text.replace('/Applications/NeteaseMusic.app', str(root / 'StoreMusic.app'))
         write(root / 'legacy-print', '#!/bin/sh\ntest -f "$WATCH_FIXTURE/job"\n', True)
-        write(root / 'open', '#!/bin/sh\necho open > "$WATCH_FIXTURE/finder"\n', True)
+        write(root / 'open', '#!/bin/sh\necho open > "$WATCH_FIXTURE/finder"\nprintf "%s\\n" "$1" > "$WATCH_FIXTURE/open-path"\n', True)
         write(root / 'alert', '#!/bin/sh\necho alert > "$WATCH_FIXTURE/finder"\n', True)
         launcher = release / 'Contents/MacOS/launch'
         write(launcher, text, True)
@@ -320,4 +328,17 @@ def finder_runtime(root, home, support, agent, official, release, *, fallback):
 for fallback in [False, True]:
     check('I31 Finder Node ' + str(fallback), run('', 'finder',
           prepare=lambda *paths: finder_runtime(*paths, fallback=fallback)), ('fallback' if fallback else 'alert', []))
+def official_candidates(root, home, support, agent, official, release, *, case):
+    import shutil
+    alternate = root / 'StoreMusic.app'
+    if case in ['alternate', 'duplicate', 'wrong-id']:
+        shutil.copytree(official, alternate)
+    if case in ['alternate', 'missing', 'wrong-id']:
+        shutil.rmtree(official)
+    if case == 'wrong-id':
+        write(alternate / 'Contents/Info.plist', plistlib.dumps({'CFBundleIdentifier': 'fixture.other'}).decode())
+
+for case, expected in [('alternate', 'open'), ('duplicate', 'alert'), ('missing', 'alert'), ('wrong-id', 'alert')]:
+    check('I37 Finder 宿主人选 ' + case, run('running', 'finder',
+          prepare=lambda *paths: official_candidates(*paths, case=case)), (expected, []))
 sys.exit(bool(failures))

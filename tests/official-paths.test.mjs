@@ -1,6 +1,6 @@
 /**
- * [INPUT]: apply-fonts.mjs 的 officialPaths。临时目录模拟 App Store 新装的 NeteaseMusic.app。
- * [OUTPUT]: 验证官方目录与主程序路径还原成磁盘上的大小写。目录缺失时保留原路径，载入脚本不抛错。
+ * [INPUT]: apply-fonts.mjs 的 officialPaths 与 findOfficialPaths。临时目录模拟 App Store 新装的 NeteaseMusic.app。
+ * [OUTPUT]: 验证官方目录与主程序路径还原成磁盘上的大小写。核对候选包标识；低层路径还原在目录缺失时保留原路径。
  * [POS]: 回归 1.0.3 在 NeteaseMusic.app 上静默跳过接管的问题。只写临时目录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,7 +9,7 @@ import test from 'node:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { officialPaths } from '../src/apply-fonts.mjs';
+import { findOfficialPaths, officialPaths } from '../src/apply-fonts.mjs';
 
 test('官方目录与主程序按磁盘上的大小写还原', t => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'hl-official-')));
@@ -28,4 +28,19 @@ test('官方目录缺失时保留原路径', () => {
     app: '/nonexistent/NetEaseMusic.app',
     executable: '/nonexistent/NetEaseMusic.app/Contents/MacOS/NeteaseMusic',
   });
+});
+
+test('独立启动只选标识匹配的官方候选', t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'hl-selection-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const official = join(root, 'NeteaseMusic.app');
+  const contents = join(official, 'Contents');
+  mkdirSync(contents, { recursive: true });
+  const info = join(contents, 'Info.plist');
+  const writeID = id => writeFileSync(info,
+    `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string></dict></plist>`);
+  writeID('fixture.other');
+  assert.equal(findOfficialPaths(root), undefined);
+  writeID('com.netease.163music');
+  assert.deepEqual(findOfficialPaths(root), officialPaths(official));
 });

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。lyric-motion.mjs 提供含样式的歌词安装源码。render-symbols 从系统生成控件图标。
- *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
- * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 供测试核对路径还原。
+ *           核对两种已知目录拼写与包标识。官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
+ * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 还原路径，findOfficialPaths 核对候选包身份。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           每秒检查 CSSOM 内的字体声明。
  *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
@@ -21,7 +21,7 @@ import { installResizeGuard } from './resize-guard.mjs';
 import { startGlass } from './glass-bridge.mjs';
 import { startUpdateBridge } from './update-bridge.mjs';
 import { installUpdateNotice } from './update-notice.mjs';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -38,8 +38,21 @@ export function officialPaths(app = '/Applications/NetEaseMusic.app') {
 
 const run = promisify(execFile);
 const address = '127.0.0.1';
-const { app, executable } = officialPaths();
+let app, executable;
 const bundleId = 'com.netease.163music';
+export function findOfficialPaths(applications = '/Applications') {
+  const paths = new Map();
+  for (const name of ['NetEaseMusic.app', 'NeteaseMusic.app']) {
+    const candidate = officialPaths(applications + '/' + name);
+    if (paths.has(candidate.app)) continue;
+    try {
+      const id = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-',
+        candidate.app + '/Contents/Info.plist'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      if (id.trim() === bundleId) paths.set(candidate.app, candidate);
+    } catch { /* 候选不是可读取的应用包。 */ }
+  }
+  if (paths.size === 1) return paths.values().next().value;
+}
 const testedHosts = new Set(['3.1.12']);
 const report = message => console.error(new Date().toISOString(),message);
 
@@ -115,6 +128,9 @@ async function launchPlayer() {
 }
 
 async function selectPlayer(watchPID, existing) {
+  const paths = findOfficialPaths();
+  if (!paths) throw new Error('请在应用程序目录保留一份官方网易云音乐。');
+  ({ app, executable } = paths);
   const current = watchPID || await officialPID();
   if (current) {
     const args = await playerArguments(current);

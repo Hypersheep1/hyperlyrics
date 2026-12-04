@@ -1,17 +1,24 @@
 #!/bin/zsh
-# [INPUT]: LaunchServices 启动此脚本。single-dock health 提供已识别登录项的运行状态。
+# [INPUT]: LaunchServices 启动此脚本。single-dock 提供官方宿主路径与登录项运行状态。
 # [OUTPUT]: 监听器正在运行时打开官方窗口。其余情况用首个通过版本校验的 Node 启动字体客户端。
 # [POS]: 连接 Info.plist 和 Resources/apply-fonts.mjs。模块说明见源码 src/AGENTS.md。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 export PATH="$HOME/Library/Application Support/io.github.hypersheep1.hyperlyrics/runtime/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 helper="${0:A:h}/single-dock"
-if [[ -x "$helper" ]] && "$helper" health >/dev/null 2>&1; then
-  exec /usr/bin/open /Applications/NetEaseMusic.app
+official=''
+if [[ -x "$helper" ]]; then
+  official="$("$helper" official-path 2>/dev/null)"
+  if [[ -n $official ]] && "$helper" health >/dev/null 2>&1; then
+    exec /usr/bin/open "$official"
+  fi
+elif [[ -d /Applications/NetEaseMusic.app || -d /Applications/NeteaseMusic.app ]]; then
+  # 缺少助手时由字体客户端自行核对路径。
+  official=standalone
 fi
 resources="${0:A:h:h}/Resources"
-if [[ ! -d /Applications/NetEaseMusic.app ]]; then
-  result="请先将官方网易云音乐安装到 /Applications/NetEaseMusic.app。"
+if [[ -z $official ]]; then
+  result="请在「应用程序」文件夹中保留一份官方网易云音乐。"
   launch_result=1
 else
   result="启动器需要 Node.js 22 或更新版本。"

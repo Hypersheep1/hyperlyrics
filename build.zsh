@@ -33,7 +33,7 @@ contents="$work/package/MeloLyrics.app/Contents"
 for helper in watch-player single-dock render-symbols glass-controls; do
   /bin/cp "src/${helper}.swift" "$work/main.swift"
   sources=("$work/main.swift")
-  if [[ "$helper" == watch-player || "$helper" == single-dock ]]; then sources+=(src/node-runtime.swift); fi
+  if [[ "$helper" == watch-player || "$helper" == single-dock ]]; then sources+=(src/node-runtime.swift src/official-player.swift); fi
   if [[ "$helper" == watch-player ]]; then sources+=(src/updater.swift); fi
   for arch in arm64 x86_64; do
     /usr/bin/xcrun swiftc -O -swift-version 5 -target "${arch}-apple-macosx${min_macos}" \

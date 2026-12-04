@@ -67,6 +67,10 @@ enum SimClock {
     }
     static var now: Instant { Instant(time: .seconds(Sim.time)) }
 }
+enum OfficialPlayer {
+    static let bundleID = "com.netease.163music"
+    static func find() -> URL? { URL(fileURLWithPath: "/Applications/NetEaseMusic.app") }
+}
 enum NodeRuntime {
     static var validPreferred = true
     static func usable(_ path: String) -> Bool { validPreferred }

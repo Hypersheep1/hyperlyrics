@@ -2,7 +2,7 @@
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
  * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。安装失败时回收本次创建的空日志目录。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。未固定时保留一个最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
- *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
+ *        official-path 供安装和 Finder 查询唯一的官方宿主。Dock 沿用该路径。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import Foundation
@@ -16,9 +16,10 @@ let label = "io.github.hypersheep1.hyperlyrics.watch"
 let launcherID = "io.github.hypersheep1.hyperlyrics"
 let legacyID = "local.netease.sf-pro-launcher"
 let legacyLabel = "local.netease.sf-pro-watch"
-let officialID = "com.netease.163music"
-// 宗卷不区分大小写。App Store 新装的目录是 NeteaseMusic.app。官方路径与 Dock 路径都还原成磁盘拼写后再比较。
-let official = URL(fileURLWithPath: "/Applications/NetEaseMusic.app", isDirectory: true).resolvingSymlinksInPath()
+let officialID = OfficialPlayer.bundleID
+let applications = OfficialPlayer.applications
+let selectedOfficial = OfficialPlayer.find(in: applications)
+let official = selectedOfficial ?? OfficialPlayer.candidates(in: applications)[0]
 let source = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.resolvingSymlinksInPath()
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let home = fm.homeDirectoryForCurrentUser
@@ -276,7 +277,7 @@ func install() throws {
     let oldAgent = try existingAgent(), previousJob = try watchJob(config: oldAgent)
     guard previousJob != .foreign else { throw Failure("同名后台任务已由其他配置注册。") }
     let wasLoaded = previousJob != .unregistered
-    guard Bundle(url: source)?.bundleIdentifier == launcherID, Bundle(url: official)?.bundleIdentifier == officialID,
+    guard Bundle(url: source)?.bundleIdentifier == launcherID, selectedOfficial != nil,
           fm.isExecutableFile(atPath: source.appendingPathComponent("Contents/MacOS/watch-player").path),
           source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 安装，并检查官方网易云是否位于应用程序目录。") }
     let wantedHash = try signature(source), config = try makeAgent()
@@ -448,8 +449,13 @@ func removeLegacyRelease(pin target: URL?) throws {
 }
 func main() throws {
     let mode = CommandLine.arguments.dropFirst()
-    guard mode.count == 1, let verb = mode.first, ["health","install","verify","uninstall","remove"].contains(verb) else {
-        throw Failure("用法：single-dock health | install | verify | uninstall | remove")
+    guard mode.count == 1, let verb = mode.first, ["official-path","health","install","verify","uninstall","remove"].contains(verb) else {
+        throw Failure("用法：single-dock official-path | health | install | verify | uninstall | remove")
+    }
+    if verb == "official-path" {
+        guard let selectedOfficial else { throw Failure("请在应用程序目录保留一份官方网易云音乐。") }
+        print(selectedOfficial.path)
+        return
     }
     if verb == "health" {
         if try watchJob(config: existingAgent()) != .running { exit(EXIT_FAILURE) }
@@ -457,6 +463,7 @@ func main() throws {
     }
     guard verb == "remove" || source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 运行此命令。") }
     if verb == "verify" {
+        guard selectedOfficial != nil else { throw Failure("请在应用程序目录保留一份官方网易云音乐。") }
         guard let config = try existingAgent(), try watchJob(config: config) == .running, try signature(installed) == signature(source) else {
             throw Failure("登录项或后台副本未通过校验。")
         }
@@ -480,13 +487,12 @@ func main() throws {
     defer { close(fd) }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Failure("已有安装或卸载正在运行。") }
     var target: URL? = verb == "uninstall" ? source : official
-    if verb == "remove" {
-        if try fileType(official) == nil {
-            print("未找到官方网易云音乐，保留 Dock 固定项。")
-            target = nil
-        } else if Bundle(url: official)?.bundleIdentifier != officialID {
-            throw Failure("固定项目标不是官方网易云音乐，已保留：" + official.path)
+    if verb == "remove", selectedOfficial == nil {
+        if try OfficialPlayer.candidates(in: applications).contains(where: { try fileType($0) != nil }) {
+            throw Failure("无法确认唯一的官方网易云音乐，已保留 Dock 固定项。")
         }
+        print("未找到官方网易云音乐，保留 Dock 固定项。")
+        target = nil
     }
     if verb == "install" {
         try install()

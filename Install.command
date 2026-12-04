@@ -7,7 +7,7 @@
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -eu
 cd "${0:A:h}"
-[[ -d /Applications/NetEaseMusic.app ]] || { print -u2 '请先将网易云音乐放到「应用程序」文件夹，再双击此命令。'; exit 1; }
+[[ -d /Applications/NetEaseMusic.app || -d /Applications/NeteaseMusic.app ]] || { print -u2 '请先将网易云音乐放到「应用程序」文件夹，再双击此命令。'; exit 1; }
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/melolyrics.XXXXXXXX")
 runtime_stage=''
 trap '/bin/rm -rf -- "$work"; if [[ -n $runtime_stage ]]; then /bin/rm -rf -- "$runtime_stage"; fi' EXIT
@@ -24,6 +24,7 @@ fi
 # 只处理已知文件，不处理整个目录：第三方解压工具会把文件直接放进「下载」。
 /usr/bin/xattr -dr com.apple.quarantine "$app"
 if [[ -f ./Uninstall.command ]]; then /usr/bin/xattr -dr com.apple.quarantine ./Uninstall.command; fi
+official="$("$app/Contents/MacOS/single-dock" official-path)"
 support="$HOME/Library/Application Support/io.github.hypersheep1.hyperlyrics"
 export PATH="$support/runtime/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 runtime=''
@@ -61,17 +62,19 @@ export MELOLYRICS_NODE="$runtime"
 "$app/Contents/MacOS/single-dock" verify
 # 普通会话和已载入旧界面的会话都需要重新载入。等待官方客户端正常退出。
 # 宗卷不区分大小写，App Store 新装的目录是 NeteaseMusic.app。两边都还原成磁盘拼写再比较。
-/usr/bin/osascript -l JavaScript <<'JXA'
-ObjC.import('AppKit');
-const official = ObjC.unwrap($.NSURL.fileURLWithPath('/Applications/NetEaseMusic.app').URLByResolvingSymlinksInPath.path);
-const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.netease.163music');
-for (let i = 0; i < apps.count; i++) {
-  const app = apps.objectAtIndex(i);
-  if (ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path) !== official) continue;
-  if (!app.terminate) throw Error('网易云拒绝退出。请退出后再打开网易云。');
-  for (let n = 0; n < 100 && !app.isTerminated; n++) delay(.1);
-  if (!app.isTerminated) throw Error('已完成安装。网易云仍在退出，退出后重新打开即可。');
+/usr/bin/osascript -l JavaScript - "$official" <<'JXA'
+function run(argv) {
+  ObjC.import('AppKit');
+  const official = argv[0];
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.netease.163music');
+  for (let i = 0; i < apps.count; i++) {
+    const app = apps.objectAtIndex(i);
+    if (ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path) !== official) continue;
+    if (!app.terminate) throw Error('网易云拒绝退出。请退出后再打开网易云。');
+    for (let n = 0; n < 100 && !app.isTerminated; n++) delay(.1);
+    if (!app.isTerminated) throw Error('已完成安装。网易云仍在退出，退出后重新打开即可。');
+  }
 }
 JXA
-/usr/bin/open /Applications/NetEaseMusic.app
+/usr/bin/open "$official"
 print '部署完成。打开一首歌的歌词页即可使用。之后有新版时会自动更新。需要恢复原版时，双击同目录的 Uninstall.command。'
