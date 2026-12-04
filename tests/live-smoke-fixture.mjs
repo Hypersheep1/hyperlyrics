@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 本机已有的 Chrome 路径、隔离输出目录、巡检入口。
+ * [INPUT]: 本机已有的 Chrome、窗口模式、隔离输出目录。
  * [OUTPUT]: 正常、两类缺陷和异常恢复的自动断言与 JSON 证据。
- * [POS]: 用独立 Chrome 配置和回环页面验证 CDP 与巡检。不会读取网易云进程。
+ * [POS]: 串行启动独立 Chrome 和回环页面。通过 CDP 实测窗口和视口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict';
@@ -122,8 +122,9 @@ const fixture = variant => `<!doctype html><meta charset="utf-8">
 </main>
 <script>(${host})(${JSON.stringify(variant)})</script>`;
 
-const [chrome, evidence] = process.argv.slice(2);
-assert(chrome && evidence, '用法: node tests/live-smoke-fixture.mjs <Chrome 可执行文件> <隔离输出目录>');
+const [chrome, evidence, mode, ...extra] = process.argv.slice(2);
+assert(chrome && evidence && (!mode || mode === '--headful') && !extra.length,
+  '用法: node tests/live-smoke-fixture.mjs <Chrome 可执行文件> <隔离输出目录> [--headful]');
 await mkdir(evidence, { recursive: true });
 const server = createServer((req, res) => {
   const variant = req.url.slice(1);
@@ -136,7 +137,7 @@ async function exercise(variant) {
   const profile = await mkdtemp(join(evidence, variant + '-'));
   let session;
   const fixtureUrl = 'http://127.0.0.1:' + server.address().port + '/' + variant;
-  const browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile,
+  const browser = spawn(chrome, [...(mode ? [] : ['--headless=new']), '--remote-debugging-port=0', '--user-data-dir=' + profile,
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--window-size=1120,800',
     fixtureUrl], { stdio: 'ignore' });
   const exited = once(browser, 'exit').catch(() => {});
@@ -161,6 +162,19 @@ async function exercise(variant) {
     const originalPage = session.page;
     let mediaError = false;
     let windowError = false;
+    if (variant === 'baseline') {
+      let inputInjected = false;
+      session.page = async (...args) => {
+        if (args[0] !== 'idle' || inputInjected) return originalPage(...args);
+        const before = await originalPage();
+        if (before.documentHidden || !before.focus) return originalPage(...args);
+        inputInjected = true;
+        const sample = originalPage(...args);
+        await delay(200);
+        await session.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 8, y: 8 });
+        return sample;
+      };
+    }
     if (variant === 'exception') {
       session.page = async (...args) => {
         const result = await originalPage(...args);
@@ -180,7 +194,13 @@ async function exercise(variant) {
         return result;
       };
     }
-    const result = await inspect(session, { fixture: variant }, () => windowError);
+    await session.command('Page.bringToFront');
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const state = await originalPage();
+      if (state.focus && !state.documentHidden) break;
+      await delay(150);
+    }
+    const result = await inspect(session, { fixture: variant, browserMode: mode ? 'headful' : 'headless' }, () => windowError);
     await writeFile(join(evidence, variant + '.json'), JSON.stringify(result, null, 2) + '\n');
     const cases = Object.fromEntries(result.cases.map(cell => [cell.name, cell]));
     assert.deepEqual(result.differences, [], variant + ' 恢复差异');
@@ -194,6 +214,10 @@ async function exercise(variant) {
     if (variant === 'healthy') {
       assert.equal(result.status, 'passed');
       assert(result.cases.every(cell => cell.status === 'passed'));
+      const resize = cases['窗口缩放'];
+      assert.equal(resize.window.width, resize.requestedWindow.width);
+      assert.notDeepEqual(resize.observed.viewport, resize.before.page.viewport);
+      if (mode) assert.notDeepEqual(cases['窗口全屏'].observed.viewport, result.initial.page.viewport);
       assert(reduced.wordPngBase64);
       assert.deepEqual(reduced.observed.clip, ['text']);
       assert.equal(cases['宿主模式 lyric × 闲置 7 秒'].observed.externalBarHidden, false);
@@ -203,6 +227,10 @@ async function exercise(variant) {
       assert.equal(reduced.observed.clip[0], 'border-box');
       assert(reduced.pageErrors.length, '巡检未收集 Runtime.exceptionThrown');
       assert(reduced.wordPngBase64);
+      const interruptedIdle = cases['窗口全屏 × 闲置 7 秒'];
+      assert.equal(interruptedIdle.status, 'skipped');
+      assert.match(interruptedIdle.reason, /鼠标或键盘输入/);
+      assert(interruptedIdle.observed.play && interruptedIdle.checks.length);
       assert.equal(cases['闲置 7 秒'].status, 'passed');
       for (const mode of ['lyric', 'cover']) {
         const cell = cases['宿主模式 ' + mode + ' × 闲置 7 秒'];
@@ -227,14 +255,17 @@ async function exercise(variant) {
     session?.close?.();
     browser.kill();
     await exited;
-    await rm(profile, { recursive: true, force: true });
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
 try {
-  const results = await Promise.allSettled(['healthy', 'baseline', 'exception'].map(exercise));
-  const failures = results.filter(result => result.status === 'rejected');
-  if (failures.length) throw new AggregateError(failures.map(result => result.reason), '巡检夹具断言失败');
+  const failures = [];
+  for (const variant of ['healthy', 'baseline', 'exception']) {
+    try { await exercise(variant); }
+    catch (error) { failures.push(error); }
+  }
+  if (failures.length) throw new AggregateError(failures, '巡检夹具断言失败');
   const [normal, whiteBlock] = await Promise.all(['healthy', 'baseline'].map(name => readFile(join(evidence, name + '-word.png'))));
   assert(!normal.equals(whiteBlock), '正常与白块的像素证据相同');
 } finally { server.close(); }

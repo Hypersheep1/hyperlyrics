@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 已运行的官方网易云回环调试端口。host.mjs 提供 DOM 与 React 状态入口。
- * [OUTPUT]: JSON 记录版本、逐格断言、像素样本和恢复前后读数。
- * [POS]: 独占巡检入口。每格先核对初态，再通过已知播放页控件切换。异常后验证恢复。
+ * [OUTPUT]: JSON 记录版本、逐格断言、闲置干扰、原生窗口与视口读数。
+ * [POS]: 独占巡检入口。仅在前台页发起操作。异常后核对原生窗口与页面初态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { execFile } from 'node:child_process';
@@ -109,9 +109,9 @@ export async function openPage(port, fixtureUrl = null) {
     });
   }
   // ============ 固定页面入口 ============
-  async function page(action = 'read', value = null) {
+  async function page(action = 'read', value = null, restoring = false) {
     const result = await command('Runtime.evaluate', {
-      expression: '(' + pageOperation + ')(' + [protocol, action, value].map(item => JSON.stringify(item)).join(',') +
+      expression: '(' + pageOperation + ')(' + [protocol, action, value, restoring].map(item => JSON.stringify(item)).join(',') +
         ',(' + createHostAdapter + ')())',
       returnByValue: true, awaitPromise: true,
     }, action === 'idle' ? 9000 : 2500);
@@ -122,11 +122,12 @@ export async function openPage(port, fixtureUrl = null) {
   return {
     command, page, errors, close: () => socket.close(), targetId: target.id,
     engine: { product: version.Browser ?? null, protocol: version['Protocol-Version'] ?? null,
-      chromium: /(?:Chrome|Chromium)\/([\d.]+)/.exec(version['User-Agent'] ?? '')?.[1] ?? null },
+      chromium: /(?:Chrome|Chromium)\/([\d.]+)/.exec(version.Browser ?? '')?.[1] ??
+        /(?:Chrome|Chromium)\/([\d.]+)/.exec(version['User-Agent'] ?? '')?.[1] ?? null },
   };
 }
 
-function pageOperation(protocol, action, value, host) {
+function pageOperation(protocol, action, value, restoring, host) {
   if (location.protocol !== protocol) throw new Error('页面协议已改变');
   const page = document.querySelector(host.page);
   const find = selector => page?.querySelector(selector);
@@ -166,13 +167,14 @@ function pageOperation(protocol, action, value, host) {
     return { visible, hit, rect: [rect.x, rect.y, rect.width, rect.height].map(n => Math.round(n)) };
   }
   function click(node) {
-    if (!node?.isConnected || node.matches(':disabled,[aria-disabled="true"]') || !bounds(node)?.hit) {
+    // 操作自身使页面隐藏时，仍可在焦点未转移的页面执行反向操作。
+    if ((document.hidden && !restoring) || !document.hasFocus() || !node?.isConnected || node.matches(':disabled,[aria-disabled="true"]') || !bounds(node)?.hit) {
       throw new Error('目标控件当前不可点');
     }
     node.click();
   }
   if (action === 'wake') {
-    if (scene?.externalBarHidden === true && page) {
+    if (scene?.externalBarHidden === true && page && !document.hidden && document.hasFocus()) {
       const rect = page.getBoundingClientRect();
       page.dispatchEvent(new MouseEvent('mousemove', {
         bubbles: true, clientX: Math.round(rect.width / 2 + rect.left), clientY: Math.round(rect.height / 2 + rect.top),
@@ -181,12 +183,19 @@ function pageOperation(protocol, action, value, host) {
     return;
   }
   if (action === 'idle') return new Promise(resolve => {
-    let moves = 0;
-    const moved = () => moves++;
-    window.addEventListener('mousemove', moved, true);
+    const foreground = () => !document.hidden && document.hasFocus();
+    const sample = { foregroundAtStart: foreground(), footerHovered: Boolean(footer?.matches(':hover')),
+      moves: 0, input: 0, visibilityChanges: 0, focusLosses: 0 };
+    if (!sample.foregroundAtStart) return resolve({ ...sample, seconds: 0, foregroundAtEnd: false });
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    window.addEventListener('mousemove', () => sample.moves++, options);
+    for (const event of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(event, () => sample.input++, options);
+    document.addEventListener('visibilitychange', () => sample.visibilityChanges++, options);
+    window.addEventListener('blur', () => sample.focusLosses++, options);
     setTimeout(() => {
-      window.removeEventListener('mousemove', moved, true);
-      resolve(moves);
+      listeners.abort();
+      resolve({ ...sample, foregroundAtEnd: foreground() });
     }, 7000);
   });
   if (action === 'frame') return new Promise(resolve => {
@@ -374,16 +383,16 @@ export async function inspect(session, versions = {}, interrupted = () => false)
         dirty = true;
         throw new Error('进入前状态已改变 ' + differences.join(', '));
       }
-      if (change) { changed = true; await change(); }
+      if (change && (result.before.page.documentHidden || !result.before.page.focus)) {
+        throw new Skip('页面不在前台，未发起状态切换');
+      }
+      if (change) { changed = true; await change(result); }
       if (expected) await until(page, expected, name);
       await delay(950);
       result.metricsBefore = await metrics();
       const metricsStart = performance.now();
       if (!idle && result.metricsBefore) await delay(300);
-      if (idle) {
-        const before = await page();
-        result.idle = { seconds: 7, footerHovered: before.footerHovered, moves: await page('idle') };
-      }
+      if (idle) result.idle = { seconds: 7, ...await page('idle') };
       result.observed = await page();
       result.window = await readWindow();
       result.metricsAfter = await metrics();
@@ -393,17 +402,32 @@ export async function inspect(session, versions = {}, interrupted = () => false)
       const expectControls = !collapsed && initial.expanded && observed.styled && observed.scene !== 'comment';
       result.checks = assertions(observed, errors.slice(errorStart), expectControls);
       if (expected && !expected(observed)) result.checks.push({ name: '目标状态', status: 'failed' });
-      if (observed.sample && expectControls && observed.view === 'lyrics') {
+      const foreground = !observed.documentHidden && observed.focus;
+      if (foreground && observed.sample && expectControls && observed.view === 'lyrics') {
         try {
           const image = await command('Page.captureScreenshot', { format: 'png', clip: observed.sample,
             fromSurface: true, captureBeyondViewport: false });
           result.wordPngBase64 = image.data;
         } catch (error) { result.pixelEvidence = reason(error); }
-      } else result.pixelEvidence = '无适合截图的部分填色词';
+      } else result.pixelEvidence = foreground ? '无适合截图的部分填色词' : '页面不在前台，未截图';
       result.status = result.checks.some(check => check.status === 'failed') ? 'failed' : 'passed';
-      if (idle && (result.idle.moves || result.idle.footerHovered !== observed.footerHovered || observed.documentHidden)) {
-        result.reason = '闲置条件受鼠标活动或页面可见性影响';
+      if (!idle && !foreground) {
+        result.reason = '观察时页面不在前台，保留窗口与控件读数';
         result.status = 'skipped';
+      }
+      if (idle) {
+        const sample = result.idle;
+        const interference = [];
+        if (sample.moves || sample.input) interference.push('检测到鼠标或键盘输入');
+        if (!sample.foregroundAtStart || !sample.foregroundAtEnd || sample.visibilityChanges || sample.focusLosses ||
+            observed.documentHidden || !observed.focus) interference.push('页面离开前台或失去焦点');
+        if (sample.footerHovered !== observed.footerHovered) {
+          interference.push('页脚悬停发生变化');
+        }
+        if (interference.length) {
+          result.reason = interference.join('，');
+          result.status = 'skipped';
+        }
       }
     } catch (error) {
       result.reason = reason(error);
@@ -419,7 +443,8 @@ export async function inspect(session, versions = {}, interrupted = () => false)
             result.restored = await snapshot();
             return result.restored;
           }, state => !compare(initial, state.page).length && isDeepStrictEqual(bounds, state.window), '恢复');
-          result.recoveryFrameMs = await page('frame');
+          result.recoveryFrameMs = result.restored.page.documentHidden ? null :
+            await page('frame').catch(error => { result.recoveryFrameUnavailable = reason(error); return null; });
         } catch (error) { recoveryErrors.push(reason(error)); }
         if (recoveryErrors.length) {
           dirty = true;
@@ -428,19 +453,19 @@ export async function inspect(session, versions = {}, interrupted = () => false)
         }
       }
       result.pageErrors = errors.slice(errorStart);
-      if (result.pageErrors.length) result.status = 'failed';
+      if (result.pageErrors.length && result.status !== 'skipped') result.status = 'failed';
     }
     return result;
   }
   class Skip extends Error {}
-  async function setMode(mode) {
+  async function setMode(mode, restoring = false) {
     try {
-      await page('menu', true);
+      await page('menu', true, restoring);
       await delay(250);
-      if (!await page('mode', mode)) throw new Skip('未找到三种模式及匹配当前读数的原生菜单项');
+      if (!await page('mode', mode, restoring)) throw new Skip('未找到三种模式及匹配当前读数的原生菜单项');
       await until(page, state => state.hostMode === mode, '宿主模式');
     } finally {
-      if ((await page()).menuOpen !== initial.menuOpen) await page('menu', initial.menuOpen);
+      if ((await page()).menuOpen !== initial.menuOpen) await page('menu', initial.menuOpen, true);
     }
   }
   async function restoreMode() {
@@ -449,41 +474,46 @@ export async function inspect(session, versions = {}, interrupted = () => false)
       await page('wake');
       await until(page, state => !state.externalBarHidden && state.menuReady, '唤回页头');
     }
-    if (current.hostMode !== initial.hostMode) await setMode(initial.hostMode);
+    if (current.hostMode !== initial.hostMode) await setMode(initial.hostMode, true);
   }
-  async function setView(view) {
+  async function setView(view, restoring = false) {
     for (let i = 0; i < 2; i++) {
       const previous = await page();
       if (previous.view === view) return;
-      await page('view', view);
+      await page('view', view, restoring);
       await until(page, state => state.view !== previous.view && !state.queuePending &&
         (state.queue?.visible === true) === (state.view === 'queue'), '皮肤视图');
     }
     if ((await page()).view !== view) throw new Error('未到达目标皮肤视图');
   }
   async function restoreView() {
-    try { await setView(initial.view); }
+    try { await setView(initial.view, true); }
     finally {
       if ((await page()).lyricsKey !== initial.lyricsKey) await page('restoreLyricsKey', initial.lyricsKey);
     }
   }
   function windowChange(next) {
-    return async () => {
+    return async result => {
+      result.requestedWindow = next;
       try { await setBounds(next); }
       catch (error) {
         if (isDeepStrictEqual(bounds, await readWindow())) throw new Skip(reason(error));
         throw error;
       }
-      await until(readWindow, state => Object.entries(next).every(([key, value]) => state[key] === value), '窗口');
+      await until(async () => {
+        result.lastWindow = await readWindow();
+        return result.lastWindow;
+      }, state => Object.entries(next).every(([key, value]) => state[key] === value), '原生窗口');
     };
   }
   async function restoreWindow() {
     const current = await readWindow();
     if (isDeepStrictEqual(current, bounds)) return;
-    const { left, top, width, height, windowState } = bounds;
+    const { windowState, ...geometry } = bounds;
     if (current.windowState !== 'normal') await setBounds({ windowState: 'normal' });
-    await until(readWindow, state => state.windowState === 'normal', '窗口退出全屏');
-    await setBounds({ left, top, width, height });
+    const normal = await until(readWindow, state => state.windowState === 'normal', '窗口退出全屏');
+    // Chromium 116 无头模式会因重复写入相同的窗口位置隐藏页面。
+    if (Object.entries(geometry).some(([key, value]) => normal[key] !== value)) await setBounds(geometry);
     if (windowState !== 'normal') await setBounds({ windowState });
   }
 
@@ -524,15 +554,9 @@ export async function inspect(session, versions = {}, interrupted = () => false)
     restore: restoreWindow,
   });
   const closed = await cell('收起播放页', { skip: collapseSkip, collapsed: true, change: () => page('collapse', true),
-    expected: state => state.collapsed === true, restore: () => page('collapse', false) });
+    expected: state => state.collapsed === true, restore: () => page('collapse', false, true) });
   await cell('重新展开播放页', { skip: collapseSkip || (!closed.observed?.collapsed ? '未观察到收起状态' : null),
     expected: state => state.collapsed === false && state.expanded });
-  const resizeWidth = usableWindow ? bounds.width + (bounds.width >= 900 ? -80 : 80) : null;
-  await cell('窗口缩放', {
-    skip: resizeWidth ? null : '调试目标未提供可恢复的窗口几何',
-    change: resizeWidth ? windowChange({ width: resizeWidth }) : undefined,
-    expected: state => !isDeepStrictEqual(initial.viewport, state.viewport), restore: restoreWindow,
-  });
   for (const view of views) {
     await cell('皮肤视图 ' + view, {
       skip: initial.view === view && active ? null : viewSkip || (view === 'queue' && !initial.queueReady ?
@@ -546,8 +570,8 @@ export async function inspect(session, versions = {}, interrupted = () => false)
       idle: true, skip: active ? null : '播放页初态未展开或皮肤未启用',
       change: bounds.windowState === 'fullscreen' ? undefined : windowChange({ windowState: 'fullscreen' }),
       restore: async () => {
-        try { await restoreWindow(); }
-        finally { if (!initial.externalBarHidden) await page('wake'); }
+        await restoreWindow();
+        if (!initial.externalBarHidden) await page('wake');
       },
     });
   } else await cell('窗口全屏 × 闲置 7 秒', { skip: '调试目标未提供可恢复的窗口几何' });
@@ -560,13 +584,20 @@ export async function inspect(session, versions = {}, interrupted = () => false)
       restore: restoreMode,
     });
   }
+  // 缩放后的可见性受宿主窗口影响。把缩放放在闲置检查之后。
+  const resizeWidth = usableWindow ? bounds.width + (bounds.width >= 900 ? -80 : 80) : null;
+  await cell('窗口缩放', {
+    skip: resizeWidth ? null : '调试目标未提供可恢复的窗口几何',
+    change: resizeWidth ? windowChange({ width: resizeWidth }) : undefined,
+    expected: state => !isDeepStrictEqual(initial.viewport, state.viewport), restore: restoreWindow,
+  });
   try {
     report.final = { page: await page(), window: await readWindow() };
     report.differences = compare(initial, report.final.page);
     if (!isDeepStrictEqual(bounds, report.final.window)) report.differences.push('window');
   } catch (error) { report.finalError = reason(error); }
   report.status = interrupted() || dirty || report.finalError || report.differences?.length ||
-    report.cases.some(result => result.status === 'failed') ? 'failed' : 'passed';
+    report.cases.some(result => result.status === 'failed' || result.pageErrors?.length) ? 'failed' : 'passed';
   return report;
 }
 
