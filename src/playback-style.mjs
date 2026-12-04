@@ -1,6 +1,6 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
- * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。缺少图集时保留原生图标，自定义键显示文字或符号。
+ * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。缺少图集时保留原生图标，自定义键显示文字或符号。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -350,17 +350,17 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
 
     /* ============ 右栏播放列表 ============ */
     /* 网易云侧栏改放到右栏：透明底、淡入上移，遮罩不拦截点击。几何由 refreshViews 写入 body。
-       侧栏先挂空壳、数帧后才渲染 #page_pc_playlist。点击队列键时 body 带 data-hl-queue-pending，空壳也按右栏绘制。 */
-    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:is(:has(#page_pc_playlist),body[data-hl-queue-pending] *) .cmd-sidesheet-mask {
+       队列内容挂载后才定位侧栏，避免修改其他侧栏。 */
+    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-mask {
       background:transparent!important;pointer-events:none!important;}
-    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:is(:has(#page_pc_playlist),body[data-hl-queue-pending] *) .cmd-sidesheet-inner {
+    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner {
       left:var(--hl-queue-left)!important;top:var(--hl-queue-top)!important;right:auto!important;bottom:auto!important;
       width:var(--hl-queue-width)!important;height:var(--hl-queue-height)!important;transform:none!important;
       background:transparent!important;box-shadow:none!important;border-radius:18px!important;
       -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
       animation:hl-queue-in .4s cubic-bezier(.32,.72,0,1) .16s both!important;}
     /* 选择器与淡入规则同级，否则淡入动画一直生效，关闭时侧栏突然消失。 */
-    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:is(:has(#page_pc_playlist),body[data-hl-queue-pending] *) .cmd-sidesheet-inner[class*="content_hide"] {
+    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner[class*="content_hide"] {
       animation:hl-queue-out .18s ease-in both!important;}
     /* 原侧栏自带 160px 背景模糊，留下硬边矩形。去掉后列表直接叠在网格渐变上，上下缘渐隐。 */
     body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [data-testid="tid_playlistcontent_scroll"] {

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、封面工厂、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。慢挂载时核对最后一次关闭意图。缺失或失败时清除控件封面，忽略迟到的旧高清请求。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。空图集保留原生图标和自定义键的可见标记。
+  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。慢挂载时核对最后一次关闭意图与其他侧栏的原宽度。缺失或失败时清除控件封面，忽略迟到的旧高清请求。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。空图集保留原生图标和自定义键的可见标记。
             「更多」菜单末尾的版本行随更新状态改变标题和可点状态，点按请求立即检查。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -355,6 +355,28 @@ async function verify() {
   check(await untilQueue(()=>query('#page_pc_playlist') && query('#page_pc_playlist')!==previousSheet && page.dataset.hlView==='queue'),'队列退出中重新打开失败');
   query('#page_pc_playlist').__reactFiberTest.memoizedProps.onCancel();
   check(await untilQueue(()=>!query('#page_pc_playlist') && page.dataset.hlView==='lyrics'),'在原生侧栏关闭队列后未能恢复歌词');
+
+  const other=document.createElement('div');
+  other.className='SideSheetWrapper_other';
+  other.innerHTML='<div class="cmd-sidesheet-inner" style="width:170px">独立侧栏</div>';
+  document.body.classList.add('vinyl-mode');
+  document.body.append(other);
+  check(document.body.hasAttribute('data-hl-queue-frame'),'P59 队列定位未生效');
+  const otherWidth=other.firstChild.getBoundingClientRect().width;
+  queue.click();
+  const pendingWidth=other.firstChild.getBoundingClientRect().width;
+  check(otherWidth===170 && pendingWidth===170,'P59 等待队列时独立侧栏被拉宽至 '+pendingWidth);
+  const identified=other.cloneNode(true);
+  identified.firstChild.innerHTML='<div id="page_pc_playlist"></div>';
+  document.body.append(identified);
+  check(identified.firstChild.getBoundingClientRect().width===parseFloat(document.body.style.getPropertyValue('--hl-queue-width')),
+    'P59 已识别的队列侧栏未使用右栏几何');
+  identified.remove();
+  other.remove();
+  document.body.classList.remove('vinyl-mode');
+  const pendingSheet=await untilQueue(()=>query('#page_pc_playlist'));
+  pendingSheet?.__reactFiberTest.memoizedProps.onCancel();
+  check(await untilQueue(()=>!query('#page_pc_playlist')),'P59 队列未关闭');
 
   mountDelay=1800;
   const beforeSlow=[opens,closes];
