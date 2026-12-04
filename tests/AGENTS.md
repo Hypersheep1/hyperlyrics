@@ -26,7 +26,7 @@
 - `live-smoke-fixture.mjs` 运行 `node tests/live-smoke-fixture.mjs <已有 Chrome 可执行文件> <隔离输出目录> [--headful]`。每组串行运行独立配置和回环页面。Chromium 116 无头模式缺少窗口能力时用前台窗口复验。保存正常、白块与闲置缺陷、切换后异常三组 JSON 和适用的 PNG。检查正例全绿、经典模式闲置对照通过、模拟缺陷有预期红例，以及媒体特性、原生模式、歌词设置与窗口恢复。
 - `live-smoke.test.mjs` 用隔离会话复验全跳过。检查覆盖汇总和失败优先级。
 
-- `watch-startup.test.mjs` 用虚拟时钟和假进程、端口与页面检查首次接管、退避、退出、独立启动和手动更新能力。用假 WebSocket 验证真实接管函数的暂时连接故障与重试上限。
+- `watch-startup.test.mjs` 用虚拟时钟和假进程、端口与页面检查首次接管、退避、退出、独立启动和手动更新能力。用假 WebSocket 验证接管暂错与重试上限。覆盖坏目标记录及登记后禁止重试。
 
 - `watch-session.test.py` 编译隔离的 Watcher。运行 `python3 tests/watch-session.test.py <scratchpad 目录>` 检查会话身份、串行派发及 Node 降级替换。附加 `--updates` 验证退出、重开与空闲应用。用虚拟时钟和信号桩检查定时、手动重排与唤醒。
 - `watch-session-fixture.swift.in` 提供假工作区、子进程、更新器和虚拟时钟。

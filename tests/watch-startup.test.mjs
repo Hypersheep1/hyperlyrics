@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取 apply-fonts 的主函数。用虚拟时钟及假进程、端口和页面替换系统调用。
- * [OUTPUT]: 验证监听模式的首次接管、退避和退出。保留独立启动的时限和已有会话保护。
+ * [OUTPUT]: 验证监听模式的首次接管、退避和退出。验证坏目标记录不会阻断后续目标。保留独立启动的时限和已有会话保护。
  * [POS]: 监听器启动协议的 Node 回归入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -16,9 +16,9 @@ const retryableStart = source.indexOf('class RetryableAttachError');
 const retryableCode = retryableStart < 0 ? '' : source.slice(retryableStart, source.indexOf('async function attach('));
 
 async function startup({ ready = Infinity, close = Infinity, parentGone = Infinity,
-  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false, allowCheck = false, firstConnectionFailsUntil = 0, evaluationFails = false } = {}) {
+  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false, allowCheck = false, firstConnectionFailsUntil = 0, evaluationFails = false, listing } = {}) {
   let time = 0;
-  const attempts = [], output = [], selected = [], cleanup = [], waits = [], signals = [];
+  const attempts = [], output = [], selected = [], cleanup = [], waits = [], signals = [], targetPaths = [];
   let requestCheck, registrations = 0;
   const pid = 123, port = 3456;
   const target = { type: 'page', id: 'one', url: 'orpheus:fixture',
@@ -69,9 +69,10 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
     localPort: () => wrongPort ? port + 1 : port, pageSource: async () => '',
     startGlass: () => bridge('glass'), startUpdateBridge: options => { requestCheck = options.requestCheck; return bridge('updates'); },
     alive: () => time < close && time < 90000, ownsListener: async () => owns,
-    fetch: async () => ({ ok: true, json: async () => time >= ready ? [target] : [] }),
-    attach: async () => {
+    fetch: async () => ({ ok: true, json: async () => time >= ready ? (listing?.(target) ?? [target]) : [] }),
+    attach: async url => {
       attempts.push(time);
+      targetPaths.push(url.pathname);
       requestCheck?.();
       if (attachError) throw new Error('脚本失败');
       return { readyState: 1, close: () => cleanup.push('socket') };
@@ -87,7 +88,7 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
     await runInNewContext(attachSource + main + ';main()', context);
   } catch (failure) { error = failure.message; }
   finally { for (const timer of timers) clearTimeout(timer); }
-  return { output, attempts, cleanup, waits, error, selected, signals, registrations, canCheck: Boolean(requestCheck) };
+  return { output, attempts, targetPaths, cleanup, waits, error, selected, signals, registrations, canCheck: Boolean(requestCheck) };
 }
 
 for (const ready of [0, 20000, 22000]) {
@@ -172,4 +173,18 @@ test('登记脚本后的永久错误不向同一页面重复登记', async () =>
   assert.equal(result.registrations, 1);
   assert.deepEqual(result.attempts, [0]);
   assert.deepEqual(result.output, ['WATCHED_PID 123']);
+});
+
+test('M6 不完整记录与错误地址后仍接管合法页面', async () => {
+  const result = await startup({ ready: 0, close: 1000, listing: one => [
+    null, { ...one, id: 'no-url', url: undefined },
+    { ...one, id: 'broken-ws', webSocketDebuggerUrl: 'bad address' },
+    { ...one, id: 'elsewhere', webSocketDebuggerUrl: one.webSocketDebuggerUrl.replace('127.0.0.1', 'localhost') },
+    { ...one, id: 'web', url: 'https://example.invalid/' },
+    { ...one, id: 'invalid-path', webSocketDebuggerUrl: one.webSocketDebuggerUrl.replace('/page/', '/browser/') },
+    one,
+  ] });
+  assert.deepEqual(result.targetPaths, ['/devtools/page/one']);
+  assert.deepEqual(result.output, ['WATCHED_PID 123', 'ATTACHED_PID 123']);
+  assert.deepEqual(result.cleanup, ['socket', 'glass', 'updates']);
 });

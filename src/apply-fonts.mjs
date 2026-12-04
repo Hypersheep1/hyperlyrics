@@ -396,14 +396,21 @@ async function main() {
         const response = await fetch(endpoint + '/json/list', { signal: AbortSignal.timeout(1200), redirect: 'error' });
         if (!response.ok) throw new Error('DevTools 尚未就绪');
         const targets = await response.json();
+        if (!Array.isArray(targets)) throw new Error('DevTools 页面列表格式无效');
+        const active = new Set();
         for (const target of targets) {
-          if (target.type !== 'page' || !target.url.startsWith('orpheus:') || !target.webSocketDebuggerUrl) continue;
-          const url = new URL(target.webSocketDebuggerUrl);
+          const id = target?.id;
+          if (typeof id !== 'string' || !id) continue;
+          active.add(id);
+          if (target.type !== 'page' || typeof target.url !== 'string' || !target.url.startsWith('orpheus:') ||
+              typeof target.webSocketDebuggerUrl !== 'string') continue;
+          let url;
+          try { url = new URL(target.webSocketDebuggerUrl); } catch { continue; }
           if (url.protocol !== 'ws:' || url.host !== allowedHost || !url.pathname.startsWith('/devtools/page/')) continue;
-          if (sessions.get(target.id)?.readyState === WebSocket.OPEN || failedTargets.has(target.id)) continue;
+          if (sessions.get(id)?.readyState === WebSocket.OPEN || failedTargets.has(id)) continue;
           try {
             const socket = await attach(url, source);
-            sessions.set(target.id, socket);
+            sessions.set(id, socket);
             glass.connect(socket);
             updates.connect(socket);
             if (!attached && watchPID) {
@@ -413,10 +420,9 @@ async function main() {
             attached = true;
           } catch (error) {
             if (error instanceof RetryableAttachError) transientAttachError = error.message;
-            else failedTargets.set(target.id, error.message);
+            else failedTargets.set(id, error.message);
           }
         }
-        const active = new Set(targets.map(target => target.id));
         for (const id of failedTargets.keys()) {
           if (!active.has(id)) failedTargets.delete(id);
         }
