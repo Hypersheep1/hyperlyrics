@@ -1,0 +1,112 @@
+<!doctype html>
+<!--
+  [INPUT]: 正式歌词、逐词绘制与播放页样式。合成暂停采样和视图切换。
+  [OUTPUT]: 计数实际逐词绘制，核对淡出、隐藏、切回首帧和共享时钟。
+  [POS]: 两个独立 iframe 分别初始显示歌词和队列。由矩阵设置动效偏好。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>隐藏歌词绘制回归</title>
+<pre id="result">正在检查隐藏歌词绘制…</pre>
+<script type="module">
+import { createHostAdapter } from '../src/host.mjs';
+import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { createWordEmphasis } from '../src/word-emphasis.mjs';
+import { playbackStyle } from '../src/playback-style.mjs';
+
+const reports=[];
+function check(id, passed, actual) {reports.push({id,passed,actual});}
+async function verify(initialView) {
+  const frame=document.createElement('iframe');
+  frame.width=900;
+  frame.height=600;
+  document.body.append(frame);
+  try {
+    const win=frame.contentWindow, doc=win.document;
+    doc.body.innerHTML=`<style>.area{height:350px}[data-hl-layout]{height:400px;width:450px;position:relative}</style>
+      <main class="VinylPageContainer_test" data-hl-player="portrait" data-hl-view="${initialView}" data-hl-covered data-hl-scene="song">
+        <div data-hl-layout="portrait"><div class="TrackDisplayContainer_fixture">
+          <div class="area lyric-mode"><ul class="lyric"><li class="line" data-time="5"><p>第一句</p></li></ul></div>
+        </div></div>
+        <div class="page-footer"><div class="slider-vinyl"><input type="range" max="80" step=".01" value="5.5"></div></div>
+      </main>`;
+    const style=doc.createElement('style');
+    style.textContent=playbackStyle({miniIcon:'',transport:'',speakers:''});
+    doc.head.append(style);
+    const page=doc.querySelector('main'), column=doc.querySelector('.TrackDisplayContainer_fixture');
+    const playing={playingState:1,resourceTrackId:'42',playingSpeed:1};
+    let sample, draws=0, lastDraw;
+    const store={getState:()=>({playing}),dispatch(){}};
+    const stream={source:{},subscribe(fn){sample=fn;return {unsubscribe(){}};}};
+    doc.querySelector('ul').__reactFiberTest={memoizedProps:{store,lyricLines:[]},memoizedState:{memoizedState:{deps:[stream]}}};
+    const factory=win.Function('return '+createWordEmphasis)();
+    function counted(...args) {
+      const draw=factory(...args);
+      return (time,...geometry)=>{draw(time,...geometry);draws++;lastDraw=time;};
+    }
+    const load=async()=>({json:async()=>({yrc:{lyric:'[5000,2000](5000,1000,0)第一(6000,1000,0)句'}})});
+    win.Function('location','fetch','host','words','('+installLyricMotion+')(words,host)')(
+      {protocol:'orpheus:'},load,createHostAdapter(),counted);
+    const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
+    const visibility=()=>win.getComputedStyle(column).visibility;
+    async function until(predicate) {
+      const end=win.performance.now()+1500;
+      while(!predicate() && win.performance.now()<end) await paint();
+      if(!predicate()) throw Error('等待歌词状态超时');
+    }
+    const clock=()=>win.__hlBeatClock(win.performance.now());
+    await until(()=>sample && doc.querySelector('.hl-words'));
+    sample({current:5.5});
+    if(initialView==='lyrics') {
+      await until(()=>visibility()==='visible' && draws>0);
+      page.dataset.hlView='queue';
+      const transitions=column.getAnimations();
+      for(const transition of transitions) {
+        transition.pause();
+        transition.currentTime=80;
+      }
+      const start=draws;
+      await paint();
+      await paint();
+      const opacity=Number(win.getComputedStyle(column).opacity);
+      check('L38 淡出',opacity>0 && opacity<1 && visibility()==='visible' && draws>start,{opacity,draws:draws-start});
+      for(const transition of transitions) transition.finish();
+    }
+    await until(()=>visibility()==='hidden');
+    if(initialView==='queue') check('L38 初次即隐藏',draws===0,draws);
+    await new Promise(resolve=>setTimeout(resolve,75));
+    const hiddenStart=draws;
+    const hiddenUntil=win.performance.now()+400;
+    do {await paint();} while(win.performance.now()<hiddenUntil);
+    check('L38 '+initialView,draws===hiddenStart && clock().position===5500 && !clock().playing,{draws:draws-hiddenStart,clock:clock()});
+
+    // 隐藏期间仍接收时钟。切回的第一帧按新采样填色。
+    doc.querySelector('input').value=5.6;
+    sample({current:5.6});
+    page.dataset.hlView='lyrics';
+    await until(()=>visibility()==='visible');
+    const active=doc.querySelector('.hl-line[aria-current="true"]');
+    const fills=[...active?.querySelectorAll('[data-fill]')||[]].map(word=>word.dataset.fill);
+    const expectedFills=win.matchMedia('(prefers-reduced-motion:reduce)').matches?['partial','dim']:['partial'];
+    check('L38 恢复 '+initialView,lastDraw===5600 && clock().position===5600 &&
+      active?.dataset.time==='5' && JSON.stringify(fills)===JSON.stringify(expectedFills),{lastDraw,clock:clock(),fills});
+    page.dataset.hlView='queue';
+    await until(()=>visibility()==='hidden');
+    const runningStart=draws;
+    playing.playingState=2;
+    await paint();
+    await paint();
+    check('L38 隐藏播放 '+initialView,draws>runningStart && clock().playing,{draws:draws-runningStart,clock:clock()});
+  } finally {
+    frame.remove();
+  }
+}
+for(const view of ['lyrics','queue']) {
+  try {await verify(view);}
+  catch(error) {check('L38 '+view,false,error.message);}
+}
+const result=document.querySelector('#result');
+result.textContent=JSON.stringify(reports);
+result.dataset.status=reports.every(test=>test.passed)?'passed':'failed';
+</script>

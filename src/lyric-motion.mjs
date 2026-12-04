@@ -1,7 +1,7 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
  * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
- * [POS]: 播放页按帧绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
+ * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -744,7 +744,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       playing:isPlaying(playing),
       feature:snapshot.playingList?.resourcedownBeat?.[id] };
   };
-  let layout, idleTimer, shown=true;
+  let layout, idleTimer, hiddenStage, shown=true;
   const viewport=new ResizeObserver(([entry])=>{
     if(entry.target!==layout) return;
     shown=entry.contentRect.width>0 && entry.contentRect.height>0;
@@ -754,7 +754,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     clearTimeout(idleTimer);idleTimer=0;
     requestAnimationFrame(frame);
   }
-  new MutationObserver(()=>{if(idleTimer) wake();}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-hl-layout']});
+  new MutationObserver(()=>{hiddenStage=null;if(idleTimer) wake();})
+    .observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-hl-layout','data-hl-view']});
   function frame(now) {
     if(pendingSize && stage) {const size=pendingSize;pendingSize=null;show(index,size);}
     const inspect=now-lastCheck>=32 || (lastCheck<manualUntil && now>=manualUntil);
@@ -788,7 +789,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     }
     if(!layout) {idleTimer=setTimeout(wake,500);return;}
     advanceReturn(now);
-    if(Number.isFinite(time) && paintWords) {
+    if(inspect && hiddenStage!==stage && stage?.closest('[data-hl-view]:not([data-hl-view="lyrics"])') && getComputedStyle(stage).visibility==='hidden') hiddenStage=stage;
+    if(Number.isFinite(time) && paintWords && (stage!==hiddenStage || playing?.playingState===2)) {
       const frozen=stage?.hasAttribute('data-live-resize');
       paintWords(time,frozen?wrapWidth:width,frozen?wrapHeight:height,inkRevision);
     }
