@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReleaseTransport 取回 GitHub 最新发布与资产。CryptoKit、ditto、codesign 校验发布包。部署目录锁与 single-dock 共用。
- * [OUTPUT]: Updater 查询新版，核对必需程序与模块及签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。
+ * [OUTPUT]: Updater 查询新版，核对必需程序与模块及签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。检查失败时保留有效暂存的就绪状态。
  *           GitHubTransport 只走 HTTPS，重定向也不得降级。
  * [POS]: watch-player 的更新层，不含定时与进程状态。只替换后台副本，不改登录项、Node 与 Dock。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -138,7 +138,13 @@ final class Updater {
         return release.version
     }
 
-    func fail(_ error: Error) { write("failed", message: String(describing: error)) }
+    func fail(_ error: Error) {
+        if let next = readyVersion() {
+            write("ready", latest: next)
+        } else {
+            write("failed", message: String(describing: error))
+        }
+    }
 
     func latest() throws -> Release {
         let data = try transport.fetch(Updater.feed)

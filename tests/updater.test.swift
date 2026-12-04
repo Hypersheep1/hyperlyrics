@@ -1,6 +1,6 @@
 /**
  * [INPUT]: src/updater.swift。ditto 与 codesign 生成临时的签名应用和发布包。假传输层按地址返回本地数据。
- * [OUTPUT]: 验证暂存、原子替换、缺模块、校验和不符、标识不符、同版本、HTTP 地址、暂存复验与部署锁占用。失败时以非零状态退出。
+ * [OUTPUT]: 验证暂存、原子替换、缺模块、校验和不符、标识不符、同版本、HTTP 地址、暂存复验、离线状态与部署锁占用。失败时以非零状态退出。
  * [POS]: build.zsh 在编译助手前运行。不联网，只写临时目录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -163,6 +163,24 @@ scenario("installed-version-changed") { installed in
     expect(try updater.apply() == nil && Updater.version(of: installed) == "1.0.5", "H3：替换前应以现有版本为准")
 }
 
+scenario("offline") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: [:]))
+    updater.prepare(automatic: true)
+    do { try updater.check(); expect(false, "25：离线查询应失败") } catch { updater.fail(error) }
+    expect(status(updater)["state"] as? String == "failed", "25：没有暂存包时应报告失败")
+    try makeApp(at: updater.staged, version: "1.0.4", complete: false)
+    do { try updater.check(); expect(false, "25：离线查询应失败") } catch { updater.fail(error) }
+    expect(status(updater)["state"] as? String == "failed", "25：缺普通模块的暂存包在离线时被标为就绪")
+    try fm.removeItem(at: updater.staged)
+    try makeApp(at: updater.staged, version: "1.0.4")
+    updater.prepare(automatic: true)
+    expect(status(updater)["state"] as? String == "ready", "H3：完整暂存包在启动时没有就绪")
+    do { try updater.check(); expect(false, "25：离线查询应失败") } catch { updater.fail(error) }
+    expect(status(updater)["state"] as? String == "ready" && status(updater)["latest"] as? String == "1.0.4",
+           "25：离线查询没有保留就绪版本")
+    expect(try updater.apply() == "1.0.4", "25：离线时完整包未替换")
+}
+
 try? fm.removeItem(at: sandbox)
-if failures.isEmpty { print("updater：版本比较与 12 个场景全部通过") }
+if failures.isEmpty { print("updater：版本比较与 13 个场景全部通过") }
 else { FileHandle.standardError.write(Data(("updater 失败：\n" + failures.joined(separator: "\n") + "\n").utf8)); exit(1) }
