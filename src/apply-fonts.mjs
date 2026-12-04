@@ -3,7 +3,7 @@
  *           核对两种已知目录拼写与包标识。跳过缺少 bundleURL 的进程记录。官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。首次接管成功后，后续目标的接管错误按目标限报。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 还原路径，findOfficialPaths 核对候选包身份。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
- *           每秒检查 CSSOM 内的字体声明。以 CSSOM 读取现有及新增节点的内联字体。保留以 dolphin 或 dolphin-s 开头的图标字体栈。逐模块记录页内 JS 来源。样式节点记录实际写入的 CSS 来源。
+ *           可见时分批检查 CSSOM 内的字体声明。以 CSSOM 读取现有及新增节点的内联字体。保留以 dolphin 或 dolphin-s 开头的图标字体栈。逐模块记录页内 JS 来源。样式节点记录实际写入的 CSS 来源。
  *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
  * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。注入前的连接超时可限时重试。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -184,7 +184,7 @@ function applyTypography() {
     changes++;
   }
 
-  function updateRules(rules) {
+  function* updateRules(rules) {
     for (const rule of rules) {
       if (rule.type === CSSRule.STYLE_RULE) {
         replaceFont(rule.style, rule.selectorText);
@@ -194,23 +194,47 @@ function applyTypography() {
           if (size) rule.style.fontSize = fixedTagSizes.get(size[1]);
         }
       }
-      if (rule.cssRules) updateRules(rule.cssRules);
-      else if (rule.styleSheet) updateSheet(rule.styleSheet);
+      yield;
+      const nested = rule.cssRules;
+      if (nested) yield* updateRules(nested);
+      else if (rule.styleSheet) yield* updateSheet(rule.styleSheet);
     }
   }
 
-  function updateSheet(sheet) {
+  function* updateSheet(sheet) {
+    yield;
     try {
       const rules = sheet.cssRules;
-      if (rules) updateRules(rules);
+      if (rules) yield* updateRules(rules);
     } catch (error) {
       if (error.name !== 'SecurityError') throw error;
     }
   }
 
-  function scanSheets() {
+  function* scanSheets() {
     for (const sheet of document.styleSheets) {
-      if (!['hl-motion-style','hl-playback-style','hl-backdrop-style'].includes(sheet.ownerNode?.id)) updateSheet(sheet);
+      if (!['hl-motion-style','hl-playback-style','hl-backdrop-style'].includes(sheet.ownerNode?.id)) yield* updateSheet(sheet);
+    }
+  }
+
+  // CSSOM 原地写入不会触发 DOM 变更。可见时轮转检查，每批最多访问 512 条规则或样式表。
+  let cursor, timer;
+  function scanBatch(limit = 512) {
+    cursor ??= scanSheets();
+    for (let i = 0; i < limit; i++) {
+      if (cursor.next().done) {
+        cursor = undefined;
+        break;
+      }
+    }
+  }
+  function syncScan(limit) {
+    if (document.hidden) {
+      clearInterval(timer);
+      timer = undefined;
+    } else if (timer === undefined) {
+      scanBatch(limit);
+      timer = setInterval(scanBatch, 250);
     }
   }
 
@@ -221,7 +245,8 @@ function applyTypography() {
     for (const child of node.querySelectorAll(inlineFont)) replaceFont(child.style);
   }
 
-  scanSheets();
+  syncScan(Infinity);
+  document.addEventListener('visibilitychange', () => syncScan());
   scanInline(document.body);
   document.body.style.fontFamily = families;
   const observer = new MutationObserver(records => {
@@ -236,8 +261,6 @@ function applyTypography() {
   observer.observe(document.documentElement, {
     subtree: true, childList: true, attributes: true, attributeFilter: ['style'],
   });
-  // CSSOM 可以原地改写规则而不触发 DOM 变更。初次注入后每秒遍历一次样式表。
-  setInterval(scanSheets, 1000);
   window.__neteaseTypography = { families, changes };
   return window.__neteaseTypography;
 }
