@@ -1,6 +1,6 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。封面工厂同步图片与动画。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
- * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。巡检回读宿主音量并补回缺失的模式按钮。
+ * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页的当前分页层移动，星标和音量与网易云同步。巡检回读宿主音量并补回缺失的模式按钮。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择。迟到的侧栏先遵守关闭意图，队列气泡指向队列键。极矮窗口压缩队列高度至零。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
@@ -128,14 +128,14 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     }
     const motion=new MutationObserver(()=>{align();syncAnimation();});
     motion.observe(pane,{attributes:true,attributeFilter:['style']});
-    align();
+    align();syncAnimation();
     const visibility=new IntersectionObserver(([entry])=>{
       const shown=entry.intersectionRect.height;
       footer.toggleAttribute('data-hl-offstage',shown<1);
       page.toggleAttribute('data-hl-covered',shown>0 && shown>=entry.boundingClientRect.height-.5);
     },{root:page,threshold:[0,.001,.999,1]});
     visibility.observe(layout);
-    return {
+    return {pane,
       refresh(scene) {
         if(!scene) return;
         if(scene.wheeling || previousScroll || lastTab!==scene.classicModeTab) syncAnimation();
@@ -285,9 +285,11 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     }
     if(!middle || preferred==='original') return;
     const footer=middle.closest('.page-footer');
-    if(state.footer!==footer || !state.pageMotion) {
+    if(state.footer!==footer || state.pageMotion?.pane!==layout.parentElement) {
       state.pageMotion?.dispose();
       state.pageMotion=followSongPage(layout,footer);
+    }
+    if(state.footer!==footer || !state.railKeeper) {
       state.railKeeper?.dispose();
       state.railKeeper=keepRail(footer,state);
       state.footer=footer;
