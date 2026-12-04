@@ -3,6 +3,7 @@
  *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
+ *           每秒检查 CSSOM 内的字体声明。
  *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
  * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。注入前的连接超时可限时重试。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -152,7 +153,6 @@ function applyTypography() {
   const textFonts = /PingFang SC|SFPro-Regular|Helvetica|Arial|MiSans|desktop-ui-tag-font/i;
   const ignored = /monospace|^dolphin(?:-s)?$/i;
   const fixedTagSizes = new Map([['small', '9px'], ['medium', '11px'], ['large', '11px']]);
-  const seenSheets = new WeakMap();
   let changes = 0;
 
   function replaceFont(style, selector = '') {
@@ -170,9 +170,10 @@ function applyTypography() {
     for (const rule of rules) {
       if (rule.type === CSSRule.STYLE_RULE) {
         replaceFont(rule.style, rule.selectorText);
-        const size = /\.cmd-tag-sizeAdjustSupport\.cmd-tag-size-(small|medium|large)\b/.exec(rule.selectorText);
-        if (size && ['18px', '22px'].includes(rule.style.fontSize)) {
-          rule.style.fontSize = fixedTagSizes.get(size[1]);
+        const fontSize = rule.style.fontSize;
+        if (fontSize === '18px' || fontSize === '22px') {
+          const size = /\.cmd-tag-sizeAdjustSupport\.cmd-tag-size-(small|medium|large)\b/.exec(rule.selectorText);
+          if (size) rule.style.fontSize = fixedTagSizes.get(size[1]);
         }
       }
       if (rule.cssRules) updateRules(rule.cssRules);
@@ -183,11 +184,7 @@ function applyTypography() {
   function updateSheet(sheet) {
     try {
       const rules = sheet.cssRules;
-      if (!rules) return;
-      const last = rules[rules.length-1], seen = seenSheets.get(sheet);
-      if (seen && seen.count === rules.length && seen.last === last && seen.text === last?.cssText) return;
-      updateRules(rules);
-      seenSheets.set(sheet, {count:rules.length,last,text:last?.cssText});
+      if (rules) updateRules(rules);
     } catch (error) {
       if (error.name !== 'SecurityError') throw error;
     }
@@ -221,7 +218,7 @@ function applyTypography() {
   observer.observe(document.documentElement, {
     subtree: true, childList: true, attributes: true, attributeFilter: ['style'],
   });
-  // CSS-in-JS 通过 insertRule 添加样式时不会触发 DOM 变更。
+  // CSSOM 可以原地改写规则而不触发 DOM 变更。初次注入后每秒遍历一次样式表。
   setInterval(scanSheets, 1000);
   window.__neteaseTypography = { families, changes };
   return window.__neteaseTypography;
