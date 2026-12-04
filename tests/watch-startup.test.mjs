@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取 apply-fonts 的主函数。用虚拟时钟及假进程、端口和页面替换系统调用。
- * [OUTPUT]: 验证监听模式的首次接管、退避和退出。验证坏目标记录不会阻断后续目标。保留独立启动的时限和已有会话保护。
+ * [OUTPUT]: 验证监听模式的首次接管、退避和退出。验证后续目标的错误隔离与限频日志。保留独立启动的时限和已有会话保护。
  * [POS]: 监听器启动协议的 Node 回归入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -16,9 +16,9 @@ const retryableStart = source.indexOf('class RetryableAttachError');
 const retryableCode = retryableStart < 0 ? '' : source.slice(retryableStart, source.indexOf('async function attach('));
 
 async function startup({ ready = Infinity, close = Infinity, parentGone = Infinity,
-  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false, allowCheck = false, firstConnectionFailsUntil = 0, evaluationFails = false, listing } = {}) {
+  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false, allowCheck = false, firstConnectionFailsUntil = 0, evaluationFails = false, listing, failedPath, transientPath } = {}) {
   let time = 0;
-  const attempts = [], output = [], selected = [], cleanup = [], waits = [], signals = [], targetPaths = [];
+  const attempts = [], output = [], selected = [], cleanup = [], waits = [], signals = [], logs = [], targetPaths = [];
   let requestCheck, registrations = 0;
   const pid = 123, port = 3456;
   const target = { type: 'page', id: 'one', url: 'orpheus:fixture',
@@ -34,11 +34,12 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
   class Socket extends EventTarget {
     static OPEN = 1;
     readyState = 0;
-    constructor() {
+    constructor(url) {
       super();
       attempts.push(time);
+      targetPaths.push(url.pathname);
       queueMicrotask(() => {
-        if (time < firstConnectionFailsUntil) this.dispatchEvent(new Event('error'));
+        if (time < firstConnectionFailsUntil || (url.pathname === transientPath && time < 3000)) this.dispatchEvent(new Event('error'));
         else { this.readyState = Socket.OPEN; this.dispatchEvent(new Event('open')); }
       });
     }
@@ -60,7 +61,7 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
       return token;
     },
     clearTimeout, delay: async wait => { waits.push(wait); time += wait; },
-    process, address: '127.0.0.1', app: '/fixture', testedHosts: new Set(['3.1.12']), report() {},
+    process, address: '127.0.0.1', app: '/fixture', testedHosts: new Set(['3.1.12']), report: message => logs.push(message),
     selectPlayer: async (pid, preserve) => {
       selected.push([pid, preserve]);
       return existing ? null : reopened ? { pid: 456, port, launched: 3.125 } : { pid: 123, port };
@@ -73,22 +74,23 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
     attach: async url => {
       attempts.push(time);
       targetPaths.push(url.pathname);
+      if (url.pathname === failedPath) throw new Error('后续脚本失败\n细节');
       requestCheck?.();
       if (attachError) throw new Error('脚本失败');
       return { readyState: 1, close: () => cleanup.push('socket') };
     },
   };
   let error;
-  if (firstConnectionFailsUntil || evaluationFails) {
+  if (firstConnectionFailsUntil || evaluationFails || transientPath) {
     delete context.attach;
     context.WebSocket = Socket;
   }
   try {
-    const attachSource = firstConnectionFailsUntil || evaluationFails ? retryableCode + attachCode : retryableCode;
+    const attachSource = firstConnectionFailsUntil || evaluationFails || transientPath ? retryableCode + attachCode : retryableCode;
     await runInNewContext(attachSource + main + ';main()', context);
   } catch (failure) { error = failure.message; }
   finally { for (const timer of timers) clearTimeout(timer); }
-  return { output, attempts, targetPaths, cleanup, waits, error, selected, signals, registrations, canCheck: Boolean(requestCheck) };
+  return { output, attempts, targetPaths, logs, cleanup, waits, error, selected, signals, registrations, canCheck: Boolean(requestCheck) };
 }
 
 for (const ready of [0, 20000, 22000]) {
@@ -175,6 +177,18 @@ test('登记脚本后的永久错误不向同一页面重复登记', async () =>
   assert.deepEqual(result.output, ['WATCHED_PID 123']);
 });
 
+test('O-03 首个页面接管成功后，后续页面失败仅报告一次', async () => {
+  const result = await startup({ ready: 0, close: 30000, failedPath: '/devtools/page/two',
+    listing: one => [one, { ...one, id: 'two', webSocketDebuggerUrl: one.webSocketDebuggerUrl.replace(/one$/, 'two') }],
+  });
+  assert.deepEqual(result.output, ['WATCHED_PID 123', 'ATTACHED_PID 123']);
+  assert.deepEqual(result.targetPaths, ['/devtools/page/one', '/devtools/page/two']);
+  assert.equal(result.error, undefined);
+  assert.equal(result.logs.length, 1);
+  assert.match(result.logs[0], /two.*后续脚本失败/);
+  assert.doesNotMatch(result.logs[0], /\n/);
+});
+
 test('M6 不完整记录与错误地址后仍接管合法页面', async () => {
   const result = await startup({ ready: 0, close: 1000, listing: one => [
     null, { ...one, id: 'no-url', url: undefined },
@@ -187,4 +201,15 @@ test('M6 不完整记录与错误地址后仍接管合法页面', async () => {
   assert.deepEqual(result.targetPaths, ['/devtools/page/one']);
   assert.deepEqual(result.output, ['WATCHED_PID 123', 'ATTACHED_PID 123']);
   assert.deepEqual(result.cleanup, ['socket', 'glass', 'updates']);
+});
+
+test('O-03 后续页面在登记前的暂错仍可重试，日志只记录一次', async () => {
+  const result = await startup({ ready: 0, close: 5000, transientPath: '/devtools/page/two',
+    listing: one => [one, { ...one, id: 'two', webSocketDebuggerUrl: one.webSocketDebuggerUrl.replace(/one$/, 'two') }],
+  });
+  assert.equal(result.registrations, 2);
+  assert.equal(result.targetPaths.filter(path => path.endsWith('/two')).length, 4);
+  assert.deepEqual(result.output, ['WATCHED_PID 123', 'ATTACHED_PID 123']);
+  assert.equal(result.logs.length, 1);
+  assert.match(result.logs[0], /two.*无法连接 DevTools/);
 });
