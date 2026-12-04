@@ -1,7 +1,7 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
  * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。前奏保留键盘入口。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
- * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
+ * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。希腊语两种小写 sigma 使用同一匹配键。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -88,7 +88,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     @media(prefers-reduced-motion:reduce){[data-hl-layout]::before{animation:none;}[data-hl-layout] .lyric li.line{transition:none;}}
   `;
   document.head.append(sheet);
-  const normalize = s => s.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu,'');
+  const normalize = s => s.toLowerCase().replaceAll('ς','σ').replace(/[^\p{L}\p{N}\p{M}]/gu,'');
   const creditLabel=/^\s*(?:作[词詞曲]|[词詞]曲|[编編][曲词詞]|制作人?|制作团队|制作统筹|混音(?:工程师)?|母带(?:工程师)?|录音(?:工程师)?|监制|出品人|演唱|人声|vocal(?:s)?|lyrics(?:\s+by)?|written\s+by|compos(?:er|ed\s+by)|produc(?:er|ed\s+by)|arrang(?:er|ed\s+by)|mixed\s+by|mastered\s+by)\s*[:：]/i;
   let creditText=new Set(), timedLines=new Map();
   let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, resumedAt = 0, running = false;

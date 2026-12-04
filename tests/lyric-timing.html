@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 序列化正式歌词渲染器，注入原生歌词列表、合成 YRC 和播放器时钟。
-  [OUTPUT]: 核对重复句的逐词归属、实际定位指令、时间索引、前奏键盘入口、暂停恢复与滑块量化。
+  [OUTPUT]: 核对重复句的逐词归属、希腊词尾匹配、实际定位指令、时间索引、前奏键盘入口、暂停恢复与滑块量化。
   [POS]: 每个用例使用独立文档。逐项记录实测值，保留同批对照结果。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -158,6 +158,16 @@ await test('L34 / L35',[['5','false'],['5','true'],['20','true']],()=>fixture({
   }
   return result;
 }));
+
+for(const [id,text,timing] of [
+  ['L36','ΚΟΣΜΟΣ','ΚΟΣΜΟΣ'],
+  ['L37','κόσμος','κόσμος'],
+  ['L36 混合原文','¡İ, ΚΟΣΜΟΣ 🎶 世界!','İ ΚΟΣΜΟΣ 世界']
+]) {
+  await test(id,text,()=>fixture({lines:[[0,text]],yrc:[[0,timing]],at:.2},
+    ({active})=>[...active()?.querySelectorAll('.hl-words > span')||[]].map(word=>
+      [...word.childNodes].filter(node=>node.nodeType===3).map(node=>node.textContent).join('')).join('')));
+}
 
 const result=document.querySelector('#result');
 result.textContent=JSON.stringify(results);
