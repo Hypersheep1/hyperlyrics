@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
  * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
- * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
+ * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。未固定时保留一个最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -157,8 +157,15 @@ func isPlayerTile(_ tile: Plist) -> Bool {
     guard let path = tileURL(tile)?.path else { return false }
     return [official.path, source.path, installed.path, previousInstalled.path].contains(path)
 }
-func refreshAfterCleaningRecent(pinChanged: Bool) throws {
-    let original = try recentTiles(), kept = original.filter { !isPlayerTile($0) }
+func deduplicatedRecent(_ list: [Plist], pinned: Bool) -> [Plist] {
+    let playerIndices = list.indices.filter { isPlayerTile(list[$0]) }
+    let retained = pinned ? nil : playerIndices.first {
+        dataOf(list[$0])["bundle-identifier"] as? String == officialID || tileURL(list[$0])?.path == official.path
+    } ?? playerIndices.first
+    return list.indices.filter { $0 == retained || !isPlayerTile(list[$0]) }.map { list[$0] }
+}
+func refreshAfterCleaningRecent(pinChanged: Bool, pinned: Bool = true) throws {
+    let original = try recentTiles(), kept = deduplicatedRecent(original, pinned: pinned)
     if kept.count == original.count {
         if pinChanged { try refreshDock() }
         return
@@ -215,7 +222,10 @@ func checkPin(_ target: URL, includingLegacy: Bool = false) throws -> Int? {
 func setPin(_ target: URL, removeRecentDuplicates: Bool = false, includingLegacy: Bool = false) throws {
     var list = try pins()
     let before = list
-    guard let index = try slot(in: list, includingLegacy: includingLegacy) else { return }
+    guard let index = try slot(in: list, includingLegacy: includingLegacy) else {
+        if removeRecentDuplicates { try refreshAfterCleaningRecent(pinChanged: false, pinned: false) }
+        return
+    }
     if (try? checkPin(target, includingLegacy: includingLegacy)) == index {
         if removeRecentDuplicates { try refreshAfterCleaningRecent(pinChanged: false) }
         return
@@ -442,7 +452,10 @@ func main() throws {
             throw Failure("登录项中的字体脚本路径无效或不可读，请重新运行 Install.command。")
         }
         let dockIndex = try checkPin(official)
-        if dockIndex != nil, try recentTiles().contains(where: isPlayerTile) { throw Failure("Dock 最近项目仍有重复的网易云入口。") }
+        let recent = try recentTiles()
+        if deduplicatedRecent(recent, pinned: dockIndex != nil).count != recent.count {
+            throw Failure("Dock 最近项目仍有重复的网易云入口。")
+        }
         print(dockIndex.map { "单图标模式已启用，Dock 第 \($0 + 1) 项。" } ?? "单图标模式已启用，网易云未固定在 Dock。")
         return
     }

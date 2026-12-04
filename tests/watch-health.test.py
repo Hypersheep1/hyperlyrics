@@ -275,4 +275,18 @@ for concurrent, expected in [(False, [label, 'third-party', 'com.netease.163musi
           inspect=recent_result), (False, expected, True, concurrent))
 check('I12 最近项成功清理', run('running', 'install', prepare=seed_recent, inspect=recent_result),
       (True, ['third-party'], False, False))
+check('I26 未固定时只保留一个官方最近项', run('running', 'install',
+      prepare=lambda *paths: seed_recent(*paths, pinned=False), inspect=recent_result),
+      (True, ['third-party', 'com.netease.163music'], False, False))
+check('A15 verify 识别未固定的重复项', run('running', 'verify',
+      prepare=lambda *paths: seed_recent(*paths, pinned=False)), (False, []))
+
+def only_recent(root, home, support, agent, official, release, *, player):
+    tile = player_tile(official, 'com.netease.163music') if player else {'tile-type': 'third-party'}
+    (root / 'recent-apps.plist').write_bytes(plistlib.dumps([tile]))
+
+for player, expected in [(False, 'third-party'), (True, 'com.netease.163music')]:
+    check('A15 唯一入口 ' + str(player), run('running', 'install',
+          prepare=lambda *paths: only_recent(*paths, player=player), inspect=recent_result),
+          (True, [expected], False, False))
 sys.exit(bool(failures))
