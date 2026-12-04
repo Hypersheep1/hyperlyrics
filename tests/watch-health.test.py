@@ -35,7 +35,9 @@ native = native[:first] + '''    precondition(executable == "/bin/launchctl")
         if status == "starting" {
             try "running".write(to: record, atomically: true, encoding: .utf8)
         }
-        if status.isEmpty { return (1, "") }
+        if status.isEmpty { return (113, "Bad request.\\nCould not find service \\"\\(label)\\" in domain for user gui: 501") }
+        if status == "permission" { return (1, "Operation not permitted") }
+        if status == "unknown" { return (113, "Unknown error") }
         let path = status == "foreign" ? "/foreign.plist" : agent.path
         let config = try parse(Data(contentsOf: agent))
         var arguments = config["ProgramArguments"] as! [String]
@@ -145,9 +147,11 @@ check('停运唤起后超时', run('broken', 'install'), (False, ['kickstart']))
 check('未注册 Finder', run('', 'finder'), ('node', []))
 check('旧安装 Finder', run('running', 'finder', legacy=True), ('open', []))
 check('缺少助手 Finder', run('', 'finder', helper=False), ('node', []))
-for state in ['pending', 'missing-pid', 'foreign', 'foreign-arguments']:
+for state in ['pending', 'missing-pid', 'foreign', 'foreign-arguments', 'permission', 'unknown']:
     check(state + ' verify', run(state, 'verify'), (False, []))
     check(state + ' Finder', run(state, 'finder'), ('node', []))
-for state in ['foreign', 'foreign-arguments']:
+for state in ['foreign', 'foreign-arguments', 'permission', 'unknown']:
     check(state + ' 重装保护', run(state, 'install'), (False, []))
+for state in ['permission', 'unknown']:
+    check(state + ' 卸载保护', run(state, 'remove'), (False, []))
 sys.exit(bool(failures))

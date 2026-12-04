@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -91,18 +91,22 @@ func makeAgent() throws -> Data {
                           "StandardOutPath":logFile.path, "StandardErrorPath":logFile.path, "LimitLoadToSessionType":"Aqua",
                           "RunAtLoad":true, "KeepAlive":["SuccessfulExit":false], "ThrottleInterval":10] as Plist)
 }
-func loaded() throws -> Bool { try run("/bin/launchctl", ["print", job], check: false).0 == 0 }
 enum WatchJob {
     case unregistered, foreign, starting, stopped, running
 }
 
 func watchJob(config: Data?) throws -> WatchJob {
     let (status, output) = try run("/bin/launchctl", ["print", job], check: false)
-    guard status == 0 else { return .unregistered }
+    let lines = output.split(separator: "\n")
+    if status != 0 {
+        if lines.contains(where: { $0.hasPrefix("Could not find service \"\(label)\" in domain ") }) {
+            return .unregistered
+        }
+        throw Failure("无法确认登录项注册状态。\n" + output)
+    }
     guard let config, let expected = try parse(config)["ProgramArguments"] as? [String] else {
         return .foreign
     }
-    let lines = output.split(separator: "\n")
     guard lines.contains(Substring("\tpath = " + agent.path)),
           let start = lines.firstIndex(of: "\targuments = {") else { return .foreign }
     let arguments = lines.dropFirst(start + 1).prefix { $0.hasPrefix("\t\t") }.map { String($0.dropFirst(2)) }
@@ -329,7 +333,7 @@ func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
         if config != nil { try fm.removeItem(at: agent) }
     } catch {
         var rollback = Rollback()
-        if active { rollback.attempt("重新载入登录项") { if try !loaded() { try load() } } }
+        if active { rollback.attempt("重新载入登录项") { if try watchJob(config: config) == .unregistered { try load() } } }
         if let originalPin { rollback.attempt("恢复 Dock") { try setPin(originalPin, includingLegacy: includingLegacy) } }
         throw rollback.result(error)
     }
