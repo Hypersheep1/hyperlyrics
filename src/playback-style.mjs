@@ -1,6 +1,6 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
- * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。缺少图集时保留原生图标，自定义键显示文字或符号。
+ * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。保留原生队列锚点的几何并移出定制布局的焦点顺序。缺少图集时保留原生图标，自定义键显示文字或符号。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -179,7 +179,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     [class^="VinylPageContainer_"][data-hl-player] .middle[data-hl-modes] > [data-testid="tid_playbar_playlist_btn"] {
       position:fixed!important;left:0!important;top:0!important;
       width:var(--hl-view-size)!important;height:var(--hl-view-size)!important;min-width:0!important;margin:0!important;
-      opacity:0;pointer-events:none;}
+      visibility:hidden;pointer-events:none;}
     [class^="VinylPageContainer_"][data-hl-player] .middle .hl-mode {display:grid;place-items:center;
       width:34px;height:40px;cursor:pointer;opacity:.68;}
     .middle .hl-mode[aria-pressed="true"] {opacity:1!important;}

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页、封面工厂、歌词渲染器及播放页样式。
-  [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。原版保留宿主队列位移、标签属性与键盘行为。
+  [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。原版保留宿主队列位移、标签属性与键盘行为。验证定制队列接管焦点。
   [POS]: 在四种独立视口内渲染歌曲页并往返原版布局。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -68,6 +68,7 @@ async function verify(width, height) {
     query('.middle').__reactFiberTest = list.__reactFiberTest = {memoizedProps:{store}};
     const anchor=query('[data-testid="tid_playbar_playlist_btn"]'), tab=query('.tab');
     anchor.style.setProperty('translate','3px 4px','important');
+    anchor.tabIndex=2;
     const nativeRect=anchor.getBoundingClientRect();
     tab.setAttribute('role','tab');
     tab.tabIndex=-1;
@@ -95,6 +96,11 @@ async function verify(width, height) {
       const elements=[...doc.querySelectorAll(selector)];
       check(elements.length && elements.every(hit),selector+' 点击被遮挡');
     }
+    anchor.focus();
+    check(doc.activeElement!==anchor,'P56 定制模式下隐藏的原生队列按钮仍可聚焦');
+    query('.hl-view-queue').focus();
+    check(doc.activeElement===query('.hl-view-queue'),'P56 定制队列按钮不可聚焦');
+    query('.hl-view-queue').blur();
     query('.hl-actions summary').click();
     const original = [...doc.querySelectorAll('.hl-actions button')].find(b=>b.textContent==='网易云原版');
     check(inside(rect('.hl-actions section')) && hit(original),'更多菜单或网易云原版键被遮挡');
@@ -111,6 +117,8 @@ async function verify(width, height) {
     check(nativeKeys===1 && nativeClicks===0,'定制键盘导航拦截原生标签');
     for (let i=0;i<10 && query('.hl-stage');i++) await paint();
     check(hit(anchor),'P01 原版队列按钮不可点');
+    anchor.focus();
+    check(doc.activeElement===anchor && anchor.tabIndex===2,'P56 原版队列按钮未恢复原焦点顺序');
     const select = query('.hl-layout-select');
     check(!query('[data-hl-layout]') && hit(select),'原版内无法选择布局');
     select.value='auto';
