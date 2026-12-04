@@ -1,7 +1,7 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。封面工厂同步图片与动画。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
  * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
- *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
+ *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择。迟到的侧栏先遵守关闭意图，队列气泡指向队列键。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
  *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
@@ -406,10 +406,11 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     const button=state.page?.querySelector('.page-footer '+queueButton) ||
       document.querySelector(queueButton);
     queueRequest={open,button};
-    if(open) document.body.setAttribute('data-hl-queue-pending','');
+    document.body.toggleAttribute('data-hl-queue-pending',open);
     clearTimeout(queueTimeout);
-    // 原生按钮缺席或侧栏打开失败时，按真正显示的面板恢复按钮状态。
-    queueTimeout=setTimeout(()=>{finishQueueRequest();refreshAllViews();},1500);
+    // 宿主仍在打开时，给明确的关闭意图更长的等候时间。超时不重发。
+    const timeout=!open && openingQueue ? 6000 : 1500;
+    queueTimeout=setTimeout(()=>{finishQueueRequest();refreshAllViews();},timeout);
   }
   function syncTranslation(state,snapshot) {
     const button=state.views?.translation;
