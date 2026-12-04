@@ -1,6 +1,6 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。封面工厂同步图片与动画。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
- * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
+ * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。巡检回读宿主音量。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择。迟到的侧栏先遵守关闭意图，队列气泡指向队列键。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
@@ -90,11 +90,10 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     slider.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)) e.stopPropagation();};
     group.append(mute,slider,maximum);
     footer.append(group);
-    let last;
     function refresh(value) {
-      if(!Number.isFinite(value) || value===last || slider.matches(':active')) return;
-      last=value;
-      display(Math.round(value*100));
+      if(!Number.isFinite(value) || slider.matches(':active')) return;
+      const percent=Math.round(value*100);
+      if(slider.valueAsNumber!==percent || slider.getAttribute('aria-valuetext')!==percent+'%') display(percent);
     }
     const finishDrag=()=>requestAnimationFrame(()=>refresh(store.getState().playing.playingVolume));
     slider.addEventListener('pointerup',finishDrag);
@@ -307,6 +306,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     }
     if(state.controls===middle && middle.querySelector(':scope > .hl-repeat')) {
       if(state.volume.group.parentNode!==footer) footer.append(state.volume.group);
+      state.volume.refresh(state.store.getState().playing.playingVolume);
       return;
     }
     state.unsubscribe?.();

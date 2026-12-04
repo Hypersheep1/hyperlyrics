@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、封面工厂、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。慢挂载时核对最后一次关闭意图与其他侧栏的原宽度。缺失或失败时清除控件封面，忽略迟到的旧高清请求。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。空图集保留原生图标和自定义键的可见标记。
+  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。核对宿主接受或静默拒绝音量后的显示。慢挂载时核对最后一次关闭意图与其他侧栏的原宽度。缺失或失败时清除控件封面，忽略迟到的旧高清请求。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。空图集保留原生图标和自定义键的可见标记。
             「更多」菜单末尾的版本行随更新状态改变标题和可点状态，点按请求立即检查。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -37,10 +37,20 @@ const snapshot = {
 };
 let refresh;
 const actions = [];
+const volumes = [];
+let acceptVolume = false;
 query('.middle').__reactFiberTest = {memoizedProps:{store:{
   getState: () => snapshot,
   subscribe(callback) { refresh = callback; return () => {}; },
   dispatch(action) {
+    if(action.type==='playing/setVolume') {
+      volumes.push(action.payload.volume);
+      if(acceptVolume) {
+        snapshot.playing.playingVolume=action.payload.volume;
+        refresh();
+      }
+      return;
+    }
     check(action.type === 'setting/changeLyricMode' && action.payload.type === 'translate', '译文按钮发出了错误的指令');
     actions.push(action.payload.checked);
     snapshot.setting.lyricMode = action.payload.checked ? 'translate' : 'none';
@@ -140,6 +150,22 @@ async function verify() {
   check(query('#hl-playback-style').textContent === updated, '相同控件结构未能更新样式');
   await paint();
   await paint();
+
+  const slider=query('.hl-volume input'),maximum=query('.hl-volume button[title="最大音量"]');
+  const shownVolume=()=>slider.getAttribute('aria-valuetext');
+  maximum.click();
+  check(shownVolume()==='100%','P63 音量控件未乐观显示');
+  slider.dispatchEvent(new PointerEvent('pointerup'));
+  await paint();await paint();
+  check(slider.valueAsNumber===30 && shownVolume()==='30%','P63 宿主拒绝后音量未回落：'+shownVolume());
+  maximum.click();
+  const volumeDeadline=performance.now()+1500;
+  while(shownVolume()!=='30%' && performance.now()<volumeDeadline) await paint();
+  check(shownVolume()==='30%','P63 宿主静默拒绝后巡检未重新同步');
+  acceptVolume=true;
+  maximum.click();
+  refresh();
+  check(shownVolume()==='100%' && volumes.join(',')==='1,1,1','P64 宿主接受音量后控件错误或重复派发');
 
   const cover=document.createElement('div'),image=new Image();
   cover.dataset.testid='tid_vinylcover_cover';
