@@ -2,7 +2,7 @@
 <!--
   [INPUT]: 用合成 YRC 和播放器时钟驱动生产歌词渲染器及长音绘制。
   [OUTPUT]: 逐帧检查词界速度、长音起落、光晕、换行与播放状态。光晕只随慢唱出现并随时长增强，慢唱波前与起落连续。
-  [POS]: 浏览器读取实际文字排版与渐变。测试不请求歌曲。
+  [POS]: 浏览器读取实际文字排版与渐变。另用尺寸不变的独立逐词层核对零尺寸首帧恢复。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
 <html lang="zh-CN">
@@ -24,6 +24,24 @@ import { createWordEmphasis } from '../src/word-emphasis.mjs';
 const result = document.querySelector('#result');
 const check = (ok,message) => { if(!ok) throw Error(message); };
 const paint = () => new Promise(requestAnimationFrame);
+function verifyInitialMeasure() {
+  const layer=document.createElement('div');
+  layer.style.display='none';
+  layer.style.font='24px/32px system-ui';
+  document.body.append(layer);
+  try {
+    const paint=createWordEmphasis(layer,[{text:'初次可见',at:0,duration:1800}]);
+    check(layer.getBoundingClientRect().width===0,'M2 零尺寸前置条件不成立');
+    paint(500,500,400,0);
+    check(!layer.querySelector('[data-drawn]'),'M2 隐藏时生成了字形');
+    layer.style.display='block';
+    check(layer.getBoundingClientRect().height>0,'M2 恢复后容器仍然不可见');
+    paint(500,500,400,0);
+    const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
+    check(reduced ? layer.querySelector('[data-fill="partial"]') && !layer.querySelector('.hl-ink') :
+      layer.querySelector('[data-drawn] > .hl-ink'),'M2 可见后未按原尺寸恢复对应填色');
+  } finally {layer.remove();}
+}
 async function verify() {
   const state={playing:{resourceTrackId:'123',playingState:1,playingSpeed:1}};
   const slider=document.querySelector('input');
@@ -153,7 +171,7 @@ async function verify() {
   check(slow.dataset.fill==='partial' && chinese.dataset.fill==='dim','向后定位留下未来唱词的亮色');
   result.dataset.samples=steps.size;
 }
-try {await verify();result.dataset.status='passed';result.textContent='通过：填色连续，字形错峰抬升，回拖还原光晕和姿态';}
+try {verifyInitialMeasure();await verify();result.dataset.status='passed';result.textContent='通过：填色连续，字形错峰抬升，回拖还原光晕和姿态';}
 catch(e){result.dataset.status='failed';result.textContent=e.message;}
 </script>
 </html>
