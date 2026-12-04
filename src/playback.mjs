@@ -3,7 +3,7 @@
  * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
- *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
+ *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
  *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -24,6 +24,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     return;
   }
   const layoutSelector = host.layout;
+  const queueButton = '[data-testid="tid_playbar_playlist_btn"]';
   const style = document.createElement('style');
   style.id = 'hl-playback-style';
   style.dataset.controlsVersion = controlsVersion;
@@ -43,7 +44,13 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     select.value = preferred;
     if (preferred === 'original') {
       delete layout.dataset.hlLayout;
-      page?.removeAttribute('data-hl-player');
+      page.removeAttribute('data-hl-player');
+      page.removeAttribute('data-hl-view');
+      restoreQueueAnchor(state);
+      state.tabTracker?.dispose();state.tabTracker=null;
+      state.pageMotion?.dispose();state.pageMotion=null;
+      state.railKeeper?.dispose();state.railKeeper=null;
+      state.reveal.clear();
       state.artwork.clear();
       return;
     }
@@ -277,14 +284,15 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       state.actions=actions;state.favorite=favorite;
       syncFavorite(state);
     }
-    if(!middle) return;
+    if(!middle || preferred==='original') return;
     const footer=middle.closest('.page-footer');
-    if(state.footer!==footer) {
+    if(state.footer!==footer || !state.pageMotion) {
       state.pageMotion?.dispose();
       state.pageMotion=followSongPage(layout,footer);
       state.railKeeper?.dispose();
       state.railKeeper=keepRail(footer,state);
       state.footer=footer;
+      state.artwork.updatePlayback(state.store?.getState().playing?.playingState);
     }
     const native=footer.querySelector('[data-testid="tid_redstar_btn"]');
     if(state.likeButton!==native) {
@@ -331,15 +339,19 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       if(lastTips!==undefined && tips!==lastTips) {
         // 气泡在下一次渲染后挂载。连续数帧校正位置。
         let frames=20;
-        const step=()=>{placeQueueBubble(state);if(--frames>0) requestAnimationFrame(step);};
+        const step=()=>{
+          if(!page.dataset.hlPlayer) return;
+          placeQueueBubble(state);
+          if(--frames>0) requestAnimationFrame(step);
+        };
         requestAnimationFrame(step);
       }
       lastTips=tips;
       const scene=snapshot['page:vinylPage'];
-      state.pageMotion.refresh(scene);
+      state.pageMotion?.refresh(scene);
       const view=scene?.classicModeTab==='comment' || scene?.wheeling ? 'comment' : 'song';
       if(scene && page.dataset.hlScene!==view) page.dataset.hlScene=view;
-      state.railKeeper.refresh();
+      state.railKeeper?.refresh();
       state.volume.refresh(playing.playingVolume);
       if(page.dataset.hlPlayer) state.artwork.updatePlayback(playing.playingState);
       const mode=playing.playingMode;
@@ -391,8 +403,8 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     else if(shown && closeQueue(sheet)) closingSheet=sheet;
   }
   function requestQueue(state,open) {
-    const button=state.page?.querySelector('.page-footer [data-testid="tid_playbar_playlist_btn"]') ||
-      document.querySelector('[data-testid="tid_playbar_playlist_btn"]');
+    const button=state.page?.querySelector('.page-footer '+queueButton) ||
+      document.querySelector(queueButton);
     queueRequest={open,button};
     if(open) document.body.setAttribute('data-hl-queue-pending','');
     clearTimeout(queueTimeout);
@@ -420,7 +432,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     }
   }
   function refreshViews(state) {
-    if(!state.views || !state.page) return;
+    if(!state.views || !state.page.dataset.hlPlayer) return;
     syncQueueRequest();
     selectView(state,queueOpen()?'queue':lyricsShown?'lyrics':'none');
     syncTranslation(state,state.store?.getState());
@@ -452,19 +464,38 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       if(footer.style.getPropertyValue('--hl-volume-'+key)!==text) footer.style.setProperty('--hl-volume-'+key,text);
     }
   }
+  function restoreQueueAnchor(state) {
+    const saved=state.anchor;
+    if(!saved) return;
+    const style=saved.node.style;
+    if(style.translate===saved.applied && style.getPropertyPriority('translate')===saved.priority) {
+      if(saved.value) style.setProperty('translate',saved.value,saved.priority);
+      else style.removeProperty('translate');
+    }
+    state.anchor=null;
+  }
   function alignQueueAnchor(state) {
     // 页脚与页面容器都带变换，fixed 的参照随之改变。按实测差值平移，不依赖参照系。
-    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > [data-testid="tid_playbar_playlist_btn"]');
+    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > '+queueButton);
     const target=state.views?.queue;
+    if(state.anchor?.node!==anchor) restoreQueueAnchor(state);
     if(!anchor || !target?.isConnected || !target.offsetWidth) return;
-    const [x,y]=[...(anchor.style.translate||'').split(' ').map(v=>parseFloat(v)||0),0,0];
+    const style=anchor.style,priority=style.getPropertyPriority('translate');
+    if(state.anchor?.applied!==style.translate || state.anchor?.priority!==priority) {
+      state.anchor={node:anchor,value:style.translate,priority};
+      style.setProperty('translate','none',priority);
+    }
+    const saved=state.anchor;
+    const [x,y]=[...(saved.applied||'').split(' ').map(v=>parseFloat(v)||0),0,0];
     const a=anchor.getBoundingClientRect(),t=target.getBoundingClientRect();
-    const dx=x+t.left-a.left,dy=y+t.top-a.top;
-    if(Math.abs(dx-x)>.5 || Math.abs(dy-y)>.5) anchor.style.translate=dx+'px '+dy+'px';
+    if(!saved.applied || Math.abs(t.left-a.left)>.5 || Math.abs(t.top-a.top)>.5) {
+      style.setProperty('translate',(x+t.left-a.left)+'px '+(y+t.top-a.top)+'px',priority);
+      saved.applied=style.translate;
+    }
   }
   function placeQueueBubble(state) {
     // 原生气泡按 topLeft 弹出，右侧溢出时错翻到下方。改为 topRight，箭头指向队列键。
-    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > [data-testid="tid_playbar_playlist_btn"]');
+    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > '+queueButton);
     const target=state.views?.queue;
     if(!anchor || !target?.offsetWidth) return;
     const a=anchor.getBoundingClientRect(),t=target.getBoundingClientRect();
@@ -486,6 +517,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
   // ============ 顶部标签 ============
   function bindTabs(tabs,page) {
     const controller=new AbortController();
+    const original=new Map();
     let selected;
     function setLength(style,name,px) {
       const value=px+'px';
@@ -501,9 +533,19 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       setLength(tabs.style,'--hl-tab-x',x);
       setLength(tabs.style,'--hl-tab-width',w);
     }
+    function restoreTab(tab,attributes) {
+      for(const [name,value] of attributes) {
+        if(value===null) tab.removeAttribute(name);
+        else tab.setAttribute(name,value);
+      }
+    }
     function syncSelection() {
+      for(const [tab,attributes] of original) if(!tabs.contains(tab)) {
+        restoreTab(tab,attributes);original.delete(tab);
+      }
       selected=tabs.querySelector('.tab.active');
       for(const tab of tabs.querySelectorAll('.tab')) {
+        if(!original.has(tab)) original.set(tab,['role','tabindex','aria-pressed'].map(name=>[name,tab.getAttribute(name)]));
         if(tab.tagName!=='BUTTON' && tab.tabIndex!==0) tab.tabIndex=0;
         if(tab.tagName!=='BUTTON' && tab.getAttribute('role')!=='button') tab.setAttribute('role','button');
         const pressed=String(tab===selected);
@@ -526,7 +568,12 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     const size=new ResizeObserver(measure);
     size.observe(tabs);
     syncSelection();measure();
-    return {measure,dispose(){controller.abort();observer.disconnect();size.disconnect();}};
+    return {measure,dispose(){
+      controller.abort();observer.disconnect();size.disconnect();
+      for(const [tab,attributes] of original) restoreTab(tab,attributes);
+      for(const edge of ['left','right','top','bottom']) page.style.removeProperty('--hl-tabs-'+edge);
+      for(const name of ['--hl-tab-x','--hl-tab-width']) tabs.style.removeProperty(name);
+    }};
   }
 
   // ============ 靠近显示 ============
@@ -552,10 +599,11 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       }
     }
     page.addEventListener('pointermove',event=>{if(!resizing && event.pointerType!=='touch') update(event.clientX,event.clientY);},options);
-    page.addEventListener('pointerleave',()=>{for(const element of [...rects.keys()]) hide(element);},options);
+    const clear=()=>{for(const element of [...rects.keys()]) hide(element);};
+    page.addEventListener('pointerleave',clear,options);
     const observer=new MutationObserver(forget);
     observer.observe(page,{attributes:true,attributeFilter:['data-hl-covered','data-hl-player','data-hl-view']});
-    return {measure:forget,dispose(){controller.abort();observer.disconnect();size.disconnect();for(const element of [...rects.keys()]) hide(element);}};
+    return {measure:forget,clear,dispose(){controller.abort();observer.disconnect();size.disconnect();clear();}};
   }
 
   // ============ 系统菜单 ============
@@ -650,7 +698,12 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       select.onchange = () => {
         preferred = select.value;
         try { localStorage.setItem('hl-playback-layout',preferred); } catch {}
-        for (const [element, item] of mounts) {sync(element,item.select);item.railKeeper?.refresh();}
+        if(preferred==='original') {
+          finishQueueRequest();
+          document.body.removeAttribute('data-hl-queue-frame');
+          for(const key of ['left','top','width','height']) document.body.style.removeProperty('--hl-queue-'+key);
+        }
+        for (const element of mounts.keys()) if(element.isConnected) mount(element);
       };
       state = {art,select,page,artwork:createArtwork(art,layout,page,host)};
       // 标签只在歌词视图且歌曲页完全展开时参与。右上角模式键由网易云重建时按需重新查找。
@@ -663,18 +716,19 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       });
       mounts.set(layout,state);
     }
-    if(state.tabs!==tabs) {
-      state.tabTracker?.dispose();
-      state.tabs=tabs;state.tabTracker=tabs ? bindTabs(tabs,page) : null;
-    }
     if (state.art.parentNode !== layout) layout.insertBefore(state.art,layout.querySelector(':scope > .display'));
     if (tabs && state.select.parentNode !== tabs.parentNode) tabs.after(state.select);
     sync(layout,state.select);
+    if(state.tabs!==tabs || tabs && !state.tabTracker && page.dataset.hlPlayer) {
+      state.tabTracker?.dispose();
+      state.tabs=tabs;state.tabTracker=tabs && page.dataset.hlPlayer ? bindTabs(tabs,page) : null;
+    }
     mountControls(layout,state);
     mountViews(layout,state);
   }
   function unmount(layout,item) {
     item.unsubscribe?.();
+    restoreQueueAnchor(item);
     item.tabTracker?.dispose();
     item.reveal?.dispose();
     item.pageMotion?.dispose();
@@ -695,7 +749,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
   const observer = new MutationObserver(records => {
     if (scheduled || !records.some(r => r.type === 'attributes' ? (r.target.matches(host.cover) || r.target.matches('.page-footer #page_pc_mini_bar')) :
       [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1 &&
-        (n.matches(layoutSelector + ',.tab-group,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist') ||
+        (n.matches(layoutSelector + ',.tab-group,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist,'+queueButton) ||
          n.querySelector(layoutSelector + ',.tab-group,.page-footer,.middle,#page_pc_playlist') ||
          (r.target.closest?.(layoutSelector) && (n.matches('img') || n.querySelector('img'))))))) return;
     scheduled = true;
