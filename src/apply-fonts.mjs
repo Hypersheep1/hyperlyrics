@@ -4,7 +4,7 @@
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
- * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
+ * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。注入前的连接超时可限时重试。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -264,15 +264,18 @@ async function pageSource() {
   return documentSource(playbackStyle(icons));
 }
 
+class RetryableAttachError extends Error {}
+
 async function attach(url, source) {
   const socket = new WebSocket(url);
   const pending = new Map();
   let serial = 0;
+  let canRetry = true;
   try {
     await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('连接 DevTools 超时')), 3000);
+      const timeout = setTimeout(() => reject(new RetryableAttachError('连接 DevTools 超时')), 3000);
       socket.addEventListener('open', () => { clearTimeout(timeout); resolve(); }, { once: true });
-      socket.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('无法连接 DevTools')); }, { once: true });
+      socket.addEventListener('error', () => { clearTimeout(timeout); reject(new RetryableAttachError('无法连接 DevTools')); }, { once: true });
     });
     socket.addEventListener('message', event => {
       const { id, result, error, method, params } = JSON.parse(event.data);
@@ -287,7 +290,8 @@ async function attach(url, source) {
       return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(method + ' 超时'));
+          const Failure = canRetry ? RetryableAttachError : Error;
+          reject(new Failure(method + ' 超时'));
         }, 3000);
         pending.set(id, (result, error) => {
           clearTimeout(timeout);
@@ -302,6 +306,8 @@ async function attach(url, source) {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Runtime.addBinding',{name:'hlModuleFailed'});
+    // 登记发送后，超时无法证明脚本未安装。停止重试该目标，避免重复注入。
+    canRetry = false;
     await send('Page.addScriptToEvaluateOnNewDocument', { source });
     const evaluation = await send('Runtime.evaluate', { expression: source, returnByValue: true });
     if (evaluation.exceptionDetails) throw new Error('页面脚本无法解析：'+(evaluation.exceptionDetails.exception?.description || evaluation.exceptionDetails.text));
@@ -342,7 +348,9 @@ async function main() {
   const sessions = new Map();
   const startupDeadline = Date.now() + 20000;
   let verified = false;
-  let attached = false, attachError;
+  const attachRetryDeadline = startupDeadline + 40000;
+  const failedTargets = new Map();
+  let attached = false, transientAttachError;
   let retryDelay = 1000;
   try {
     while (alive(pid) && (!watchPID || (parent > 1 && process.ppid === parent))) {
@@ -358,7 +366,7 @@ async function main() {
           if (target.type !== 'page' || !target.url.startsWith('orpheus:') || !target.webSocketDebuggerUrl) continue;
           const url = new URL(target.webSocketDebuggerUrl);
           if (url.protocol !== 'ws:' || url.host !== allowedHost || !url.pathname.startsWith('/devtools/page/')) continue;
-          if (sessions.get(target.id)?.readyState === WebSocket.OPEN) continue;
+          if (sessions.get(target.id)?.readyState === WebSocket.OPEN || failedTargets.has(target.id)) continue;
           try {
             const socket = await attach(url, source);
             sessions.set(target.id, socket);
@@ -370,10 +378,14 @@ async function main() {
             }
             attached = true;
           } catch (error) {
-            attachError = error.message;
+            if (error instanceof RetryableAttachError) transientAttachError = error.message;
+            else failedTargets.set(target.id, error.message);
           }
         }
         const active = new Set(targets.map(target => target.id));
+        for (const id of failedTargets.keys()) {
+          if (!active.has(id)) failedTargets.delete(id);
+        }
         for (const [id, socket] of sessions) {
           if (active.has(id)) continue;
           socket.close();
@@ -384,8 +396,9 @@ async function main() {
       }
 
       if (!attached && Date.now() > startupDeadline) {
-        if (!watchPID || !owned || attachError) {
-          throw new Error('网易云音乐已打开，但未能连接它的网页界面。'+(attachError || ''));
+        const permanentError = failedTargets.values().next().value;
+        if (!watchPID || !owned || permanentError || (transientAttachError && Date.now() >= attachRetryDeadline)) {
+          throw new Error('网易云音乐已打开，但未能连接它的网页界面。' + (permanentError || transientAttachError || ''));
         }
         if (retryDelay === 1000) report('网易云网页尚未就绪，继续等待。');
         retryDelay = Math.min(retryDelay * 2, 8000);

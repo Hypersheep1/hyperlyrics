@@ -11,12 +11,15 @@ import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../src/apply-fonts.mjs', import.meta.url), 'utf8');
 const main = source.slice(source.indexOf('async function main()'), source.indexOf('if (process.argv[1]'));
+const attachCode = source.slice(source.indexOf('async function attach('), source.indexOf('async function main()'));
+const retryableStart = source.indexOf('class RetryableAttachError');
+const retryableCode = retryableStart < 0 ? '' : source.slice(retryableStart, source.indexOf('async function attach('));
 
 async function startup({ ready = Infinity, close = Infinity, parentGone = Infinity,
-  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false, allowCheck = false } = {}) {
+  owns = true, standalone = false, existing = false, wrongPort = false, attachError = false, reopened = false, allowCheck = false, firstConnectionFailsUntil = 0, evaluationFails = false } = {}) {
   let time = 0;
   const attempts = [], output = [], selected = [], cleanup = [], waits = [], signals = [];
-  let requestCheck;
+  let requestCheck, registrations = 0;
   const pid = 123, port = 3456;
   const target = { type: 'page', id: 'one', url: 'orpheus:fixture',
     webSocketDebuggerUrl: 'ws://127.0.0.1:3456/devtools/page/one' };
@@ -27,8 +30,36 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
     stdout: { write: line => output.push(line.trim()) },
   };
   const bridge = name => ({ connect() {}, stop: () => cleanup.push(name) });
+  const timers = new Set();
+  class Socket extends EventTarget {
+    static OPEN = 1;
+    readyState = 0;
+    constructor() {
+      super();
+      attempts.push(time);
+      queueMicrotask(() => {
+        if (time < firstConnectionFailsUntil) this.dispatchEvent(new Event('error'));
+        else { this.readyState = Socket.OPEN; this.dispatchEvent(new Event('open')); }
+      });
+    }
+    send(message) {
+      const { id, method } = JSON.parse(message);
+      if (method === 'Page.addScriptToEvaluateOnNewDocument') registrations++;
+      if (method === 'Runtime.evaluate') requestCheck?.();
+      const result = evaluationFails && method === 'Runtime.evaluate' ? { exceptionDetails: { text: '语法错误' } } : {};
+      const event = Object.assign(new Event('message'), { data: JSON.stringify({ id, result }) });
+      queueMicrotask(() => this.dispatchEvent(event));
+    }
+    close() { this.readyState = 3; cleanup.push('socket'); }
+  }
   const context = {
     WebSocket: class { static OPEN = 1; }, URL, AbortSignal, Date: { now: () => time },
+    setTimeout: (callback, ms) => {
+      const token = setTimeout(callback, ms);
+      timers.add(token);
+      return token;
+    },
+    clearTimeout, delay: async wait => { waits.push(wait); time += wait; },
     process, address: '127.0.0.1', app: '/fixture', testedHosts: new Set(['3.1.12']), report() {},
     selectPlayer: async (pid, preserve) => {
       selected.push([pid, preserve]);
@@ -45,12 +76,18 @@ async function startup({ ready = Infinity, close = Infinity, parentGone = Infini
       if (attachError) throw new Error('脚本失败');
       return { readyState: 1, close: () => cleanup.push('socket') };
     },
-    delay: async wait => { waits.push(wait); time += wait; },
   };
   let error;
-  try { await runInNewContext(main + ';main()', context); }
-  catch (failure) { error = failure.message; }
-  return { output, attempts, cleanup, waits, error, selected, signals, canCheck: Boolean(requestCheck) };
+  if (firstConnectionFailsUntil || evaluationFails) {
+    delete context.attach;
+    context.WebSocket = Socket;
+  }
+  try {
+    const attachSource = firstConnectionFailsUntil || evaluationFails ? retryableCode + attachCode : retryableCode;
+    await runInNewContext(attachSource + main + ';main()', context);
+  } catch (failure) { error = failure.message; }
+  finally { for (const timer of timers) clearTimeout(timer); }
+  return { output, attempts, cleanup, waits, error, selected, signals, registrations, canCheck: Boolean(requestCheck) };
 }
 
 for (const ready of [0, 20000, 22000]) {
@@ -81,6 +118,7 @@ test('独立启动与无法确认端口或注入失败仍按原期限报错', as
     const result = await startup(options);
     assert.match(result.error, /未能连接/);
     assert.ok(result.waits.every(wait => wait === 1000));
+    if (options.attachError) assert.deepEqual(result.attempts, [0]);
     assert.ok(!result.output.some(line => line.startsWith('ATTACHED_PID')));
   }
   assert.match((await startup({ wrongPort: true })).error, /未接收本机端口/);
@@ -108,4 +146,30 @@ test('H2 仅在监听器明确提供更新能力时将请求交给父进程', as
   assert.equal(enabled.error, undefined);
   assert.equal(enabled.canCheck, true);
   assert.deepEqual(enabled.signals, [[77, 'SIGUSR1']]);
+});
+
+test('首个连接跨过原时限后恢复，同一页面只注入一次', async () => {
+  const result = await startup({ ready: 21000, firstConnectionFailsUntil: 23000, close: 45000, allowCheck: true });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.output, ['WATCHED_PID 123', 'ATTACHED_PID 123']);
+  assert.deepEqual(result.signals, [[77, 'SIGUSR1']]);
+  assert.equal(result.registrations, 1);
+  assert.ok(result.attempts.length > 1);
+  assert.ok(result.waits.includes(2000));
+});
+
+test('连接故障持续时限时退出，期间继续退避', async () => {
+  const result = await startup({ ready: 21000, firstConnectionFailsUntil: Infinity });
+  assert.match(result.error, /无法连接 DevTools/);
+  assert.deepEqual(result.output, ['WATCHED_PID 123']);
+  assert.ok(result.waits.includes(8000));
+  assert.ok(result.waits.reduce((total, wait) => total + wait, 0) <= 68000);
+});
+
+test('登记脚本后的永久错误不向同一页面重复登记', async () => {
+  const result = await startup({ ready: 0, evaluationFails: true });
+  assert.match(result.error, /页面脚本无法解析/);
+  assert.equal(result.registrations, 1);
+  assert.deepEqual(result.attempts, [0]);
+  assert.deepEqual(result.output, ['WATCHED_PID 123']);
 });
