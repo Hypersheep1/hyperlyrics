@@ -197,4 +197,36 @@ check('I10 宿主缺失且无固定项', run('running', 'remove',
       (True, ['bootout'], False, False, True))
 check('03 未知任务保留', run('foreign', 'remove', prepare=missing_host, inspect=removal_result),
       (False, [], True, True, True))
+def rotated_log(root, home, support, agent, official, release, *, directory=False, legacy=False, ordinary=False):
+    log_dir = home / 'Library/Logs' / ('HyperLyrics' if legacy else 'MeloLyrics')
+    target = root / 'log-target'
+    write(target / 'watch.log', '用户日志')
+    if directory:
+        log_dir.parent.mkdir(parents=True)
+        log_dir.symlink_to(target, target_is_directory=True)
+    elif ordinary:
+        write(log_dir / 'watch.log', '本应用当前日志')
+        write(log_dir / 'watch-rotated.log', '用户保留日志')
+    else:
+        log_dir.mkdir(parents=True)
+        (log_dir / 'watch.log').symlink_to(target / 'watch.log')
+
+def log_result(root, home, support, agent, official, result, actual):
+    lines = root / 'log-target/watch.log'
+    logs = home / 'Library/Logs'
+    retained = [str(path.relative_to(logs)) for path in logs.glob('*/*') if path.is_symlink() or path.name != 'watch.log']
+    retained += [path.name for path in logs.glob('*') if path.is_symlink()]
+    return (*actual, agent.exists(), (lines.read_text() if lines.exists() else "已删除"), sorted(retained))
+
+for args, retained in [
+    ({}, ['MeloLyrics/watch.log']),
+    ({'directory': True}, ['MeloLyrics']),
+    ({'legacy': True, 'directory': True}, ['HyperLyrics']),
+    ({'ordinary': True}, ['MeloLyrics/watch-rotated.log']),
+]:
+    check('A04 日志轮转 ' + str(args), run('running', 'remove',
+          prepare=lambda *paths: rotated_log(*paths, **args), inspect=log_result),
+          (True, ['bootout'], False, '用户日志', retained))
+check('A04 未知身份仍保留任务', run('foreign', 'remove', prepare=rotated_log, inspect=log_result),
+      (False, [], True, '用户日志', ['MeloLyrics/watch.log']))
 sys.exit(bool(failures))

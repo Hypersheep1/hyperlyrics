@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -316,10 +316,23 @@ func retirePrevious() throws {
     if try fileType(previousInstalled) == .typeDirectory, Bundle(url: previousInstalled)?.bundleIdentifier == launcherID {
         try fm.removeItem(at: previousInstalled)
     }
-    let previousLog = previousLogs.appendingPathComponent("watch.log")
-    if try fileType(previousLog) == .typeRegular { try fm.removeItem(at: previousLog) }
-    if rmdir(previousLogs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
-        throw Failure("清理目录失败：" + previousLogs.path + " " + String(cString: strerror(errno)))
+    try removeLogs(in: previousLogs)
+}
+
+func removeLogs(in directory: URL) throws {
+    guard let type = try fileType(directory) else { return }
+    guard type == .typeDirectory else {
+        print("已保留异常日志目录：" + directory.path)
+        return
+    }
+    let log = directory.appendingPathComponent("watch.log")
+    if let type = try fileType(log) {
+        if type == .typeRegular { try fm.removeItem(at: log) }
+        else { print("已保留非普通日志：" + log.path) }
+    }
+    // 仅删除空目录，保留其他日志。
+    if rmdir(directory.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+        throw Failure("清理目录失败：" + directory.path + " " + String(cString: strerror(errno)))
     }
 }
 func uninstall(pin target: URL?, includingLegacy: Bool = false) throws {
@@ -348,17 +361,15 @@ func uninstall(pin target: URL?, includingLegacy: Bool = false) throws {
 func deployedFiles() throws -> [URL] {
     let updates = support.appendingPathComponent("update")
     var files: [URL] = []
-    for (url, type) in [(installed, FileAttributeType.typeDirectory), (updates, .typeDirectory),
-                        (logs, .typeDirectory), (logFile, .typeRegular)] {
+    for url in [installed, updates] {
         guard let actual = try fileType(url) else { continue }
-        guard actual == type else {
+        guard actual == .typeDirectory else {
             throw Failure("部署路径的文件类型已改变，已保留：" + url.path)
         }
         if url == installed, Bundle(url: url)?.bundleIdentifier != launcherID {
             throw Failure("后台路径已由其他应用占用。")
         }
-        // 后台副本和 watch-player 的更新暂存目录整体移除。其余目录只在清空后由 rmdir 收尾。
-        if url == installed || url == updates || type == .typeRegular { files.append(url) }
+        files.append(url)
     }
     return files
 }
@@ -440,10 +451,7 @@ func main() throws {
         if verb == "remove" {
             try retirePrevious()
             try removeLegacyRelease(pin: target)
-            // rmdir 只清理空目录。保留作为安装锁的顶层目录和专用 Node 运行环境。
-            if rmdir(logs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
-                throw Failure("清理目录失败：" + logs.path + " " + String(cString: strerror(errno)))
-            }
+            try removeLogs(in: logs)
         }
     }
     if let target { _ = try checkPin(target) }
