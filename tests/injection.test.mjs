@@ -1,6 +1,6 @@
 /**
  * [INPUT]: apply-fonts.mjs 生成的正式注入源码和可延迟挂载的页面。
- * [OUTPUT]: 验证模块启动失败后其余模块照常加载，同一错误只报告一次。验证等长替换与嵌套字体更新。
+ * [OUTPUT]: 验证模块启动失败后其余模块照常加载，同一错误只报告一次。验证等长替换、嵌套字体更新，以及 JS 与 CSS 来源。
  * [POS]: 覆盖已打开的页面和新文档的两条启动路径。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -79,4 +79,77 @@ test('等长替换中间规则并修改嵌套声明时，定时扫描重新应�
     ['system-ui, "PingFang SC", sans-serif','system-ui, "PingFang SC", sans-serif','dolphin']);
   assert.equal(sheet.cssRules[0],first);
   assert.equal(sheet.cssRules.at(-1),last);
+});
+
+function provenancePage({ late = false, legacy = false } = {}) {
+  const sheets = new Map();
+  const window = { addEventListener() {}, ...(legacy ? { __hlResizeGuard: true } : {}) };
+  const ready = [];
+  const body = { style: {} };
+  if (legacy) sheets.set('hl-playback-style', { dataset: { controlsVersion: '5' }, textContent: '旧 CSS' });
+  const document = { body: late ? null : body, readyState: late ? 'loading' : 'complete', styleSheets: [],
+    head: { append: style => sheets.set(style.id, style) },
+    getElementById: id => sheets.get(id),
+    createElement: () => ({ dataset: {}, getContext: () => null }),
+    addEventListener: (name, listener) => { if (name === 'DOMContentLoaded') ready.push(listener); },
+    querySelectorAll: () => [],
+  };
+  const context = { window, document, location: { protocol: 'orpheus:' }, performance, Element: class {},
+    MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} }, matchMedia: () => ({ addEventListener() {} }),
+    setInterval() {}, requestAnimationFrame() {},
+  };
+  return {
+    window, sheets,
+    inject: (css, version) => runInNewContext(documentSource(css, version), context),
+    ready() { document.body = body; for (const listener of ready.splice(0)) listener(); },
+  };
+}
+
+test('首次注入记录各模块 JS 和样式来源，重注入只标记实际换过的 CSS', () => {
+  for (const late of [false, true]) {
+    const { inject, ready, window, sheets } = provenancePage({ late });
+    inject('A', '1.0.5');
+    ready();
+    assert.deepEqual([...window.__hlFailures], []);
+    assert.deepEqual({ ...window.__hlJsVersions }, {
+      'resize-guard': '1.0.5', typography: '1.0.5', playback: '1.0.5',
+      'update-notice': '1.0.5', 'lyric-motion': '1.0.5', backdrop: '1.0.5',
+    });
+    const playback = sheets.get('hl-playback-style');
+    inject('B', '1.0.6');
+    assert.equal(sheets.get('hl-playback-style'), playback);
+    assert.equal(playback.textContent, 'B');
+    assert.equal(playback.dataset.hlCssVersion, '1.0.6');
+    assert.equal(sheets.get('hl-motion-style').dataset.hlCssVersion, '1.0.5');
+    assert.equal(sheets.get('hl-backdrop-style').dataset.hlCssVersion, '1.0.5');
+    assert(Object.values(window.__hlJsVersions).every(version => version === '1.0.5'));
+    inject('B', '1.0.7');
+    assert.equal(playback.dataset.hlCssVersion, '1.0.6');
+    inject('来源缺失');
+    assert.equal(playback.dataset.hlCssVersion, undefined);
+    assert.equal(window.__hlJsVersions.playback, '1.0.5');
+  }
+});
+
+test('旧页面混存时保留未知 JS，只追踪新安装的模块和实际换过的样式', () => {
+  const { inject, window, sheets } = provenancePage({ legacy: true });
+  const playback = sheets.get('hl-playback-style');
+  inject('旧 CSS', '1.0.6');
+  assert.equal(playback.dataset.hlCssVersion, undefined);
+  assert.equal(window.__hlJsVersions?.playback, null);
+  assert.equal(window.__hlJsVersions?.['resize-guard'], null);
+  assert.equal(window.__hlJsVersions?.['lyric-motion'], '1.0.6');
+  inject('新 CSS', '1.0.7');
+  assert.equal(playback.dataset.hlCssVersion, '1.0.7');
+  assert.equal(window.__hlJsVersions.playback, null);
+  assert.equal(window.__hlJsVersions['lyric-motion'], '1.0.6');
+});
+
+test('样式先写入而模块初始化失败时，只标记 CSS 来源', () => {
+  const { inject, window, sheets } = provenancePage();
+  window.hlMenuRequest = () => { throw new Error('页面桥失败'); };
+  inject('A', '1.0.6');
+  assert.match(window.__hlFailures[0], /playback.*页面桥失败/);
+  assert.equal(window.__hlJsVersions.playback, undefined);
+  assert.equal(sheets.get('hl-playback-style').dataset.hlCssVersion, '1.0.6');
 });

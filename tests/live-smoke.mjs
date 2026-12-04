@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 已运行的官方网易云回环调试端口。host.mjs 提供 DOM 与 React 状态入口。
- * [OUTPUT]: JSON 记录覆盖状态、逐格断言、闲置干扰、原生窗口与视口读数。
+ * [OUTPUT]: JSON 记录覆盖状态、逐格断言、独立的页内 JS、CSS 与磁盘版本，以及窗口与视口读数。
  * [POS]: 独占巡检入口。仅在前台页发起操作。异常后核对原生窗口与页面初态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -250,6 +250,11 @@ function pageOperation(protocol, action, value, restoring, host) {
   const sample = r && r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
     r.width > 0 && r.height > 0 && r.width <= 400 && r.height <= 180 ?
     { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height, scale: 1 } : null;
+  const styleIds = { playback: 'hl-playback-style', 'lyric-motion': 'hl-motion-style', backdrop: 'hl-backdrop-style' };
+  const jsVersions = Object.fromEntries([...Object.keys(styleIds), 'resize-guard', 'typography', 'update-notice']
+    .map(name => [name, window.__hlJsVersions?.[name] ?? null]));
+  const cssVersions = Object.fromEntries(Object.entries(styleIds)
+    .map(([name, id]) => [name, document.getElementById(id)?.dataset.hlCssVersion ?? null]));
   const control = node => ({ ...bounds(node), enabled: Boolean(node && !node.matches(':disabled,[aria-disabled="true"]')) });
   return {
     page: Boolean(page), styled: Boolean(page?.dataset.hlPlayer), expanded: collapsed === null ?
@@ -268,9 +273,10 @@ function pageOperation(protocol, action, value, restoring, host) {
     viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, domFullscreen: Boolean(document.fullscreenElement),
     reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
     focus: document.hasFocus(), documentHidden: document.hidden,
-    skinVersion: find('.hl-version')?.textContent.match(/MeloLyrics (\d+\.\d+\.\d+)/)?.[1] ?? null,
+    skinVersion: new Set(Object.values(jsVersions)).size === 1 ? jsVersions.playback : null,
+    jsVersions, cssVersions,
     controlsVersion: document.getElementById('hl-playback-style')?.dataset.controlsVersion ?? null,
-    styles: Object.fromEntries(['hl-playback-style', 'hl-motion-style', 'hl-backdrop-style'].map(id => {
+    styles: Object.fromEntries(Object.values(styleIds).map(id => {
       const sheet = document.getElementById(id)?.sheet;
       return [id, Boolean(sheet && !sheet.disabled && sheet.cssRules.length)];
     })),
@@ -360,6 +366,8 @@ export async function inspect(session, versions = {}, interrupted = () => false)
   const initial = report.initial.page;
   report.initial.pageErrors = [...errors];
   report.versions.pageSkin = initial.skinVersion;
+  report.versions.pageJs = initial.jsVersions;
+  report.versions.pageCss = initial.cssVersions;
   report.versions.controls = initial.controlsVersion;
   if (!initial.page && !Object.values(initial.styles).some(Boolean)) {
     return { ...report, status: 'skipped', reason: '目标未加载 MeloLyrics 或播放详情' };
