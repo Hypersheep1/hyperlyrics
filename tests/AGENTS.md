@@ -2,7 +2,7 @@
 
 > L2 | Parent: ../AGENTS.md
 
-- `injection.html` 在 Chromium 中加载正式注入源码，检查现有节点、新增节点和属性变更中的内联字体。
+- `injection.html` 在 Chromium 中加载正式注入源码，检查现有节点、新增节点和属性变更中的内联字体，以及图标字体栈。
 - `injection.test.mjs` 用正式页面源码检查两种启动时机的故障隔离、去重、等长替换中间规则和嵌套声明更新。
 - `host-compat.test.mjs` 检查正式注入源码的 Chromium 116 兼容写法及 CSS 过滤对照。允许同一规则内有效的 `-webkit-background-clip:text` 后备。
 - `compat-css.mjs` 从注入模板提取 CSS。静态扫描与回环响应过滤共用已确认的版本规则。

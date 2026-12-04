@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 回环矩阵提供正式注入源码。Chromium 提供 DOM 与 CSSOM。
-  [OUTPUT]: 检查初始化、动态插入和属性变更时的内联字体。
+  [OUTPUT]: 检查初始化、动态插入和属性变更时的内联字体。检查图标字体和后备栈。
   [POS]: 在独立页面内运行字体注入。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -48,8 +48,25 @@ try {
     check(computedSystem('long') && computedSystem('short') && computedSystem('added'),'初始或新增节点漏改内联字体 '+JSON.stringify(readings));
     check(doc.getElementById('long').style.getPropertyPriority('font-family')==='important','丢失字体声明优先级');
   });
+  await inPage(async (win,doc)=>{
+    doc.head.insertAdjacentHTML('beforeend',`<style>
+      #rule {font-family:dolphin, Arial}
+      #similar {font-family:"dolphin, Arial", Helvetica}
+    </style>`);
+    doc.body.innerHTML=`<p id="rule"></p><p id="similar"></p>
+      <p id="single" style="font-family:dolphin"></p>
+      <p id="fallback" style="font-family:'Dolphin-S', Helvetica"></p>`;
+    const font=id=>win.getComputedStyle(doc.getElementById(id)).fontFamily;
+    const before=[font('single'),font('fallback'),font('rule')];
+    check(before.join(' ').toLowerCase().includes('dolphin-s'),'CSSOM 未解析带引号的字体族');
+    inject(win);
+    const after=[font('single'),font('fallback'),font('rule')];
+    console.log(JSON.stringify({before,after,similar:font('similar')}));
+    check(after[0]===before[0] && font('similar').startsWith('system-ui'),'单一图标字体或相似名称对照失败');
+    check(after.every((family,i)=>family===before[i]),'误改图标字体栈 '+JSON.stringify({before,after}));
+  });
   result.dataset.status='passed';
-  result.textContent='初始和动态内联字体均通过';
+  result.textContent='内联字体与图标字体栈均通过';
 } catch(error) {
   result.dataset.status='failed';
   result.textContent=error.message;
