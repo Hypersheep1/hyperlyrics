@@ -2,6 +2,7 @@
 <!--
   [INPUT]: 注入入口使用的 host 适配表、播放控件与样式。假宿主提供页脚、页头、状态和闲置时钟。
   [OUTPUT]: 检查 5 秒隐藏、宿主例外与页脚子节点重建。记录动作、节点身份、屏幕矩形和点击命中。
+            验证先提交隐藏 DOM 再通知皮肤时，重建的进度、播放与音量在移动前即可操作。
   [POS]: 独立浏览器夹具。各格在同尺寸 iframe 内注入控件，通过 #result 交给浏览器运行器。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -59,7 +60,7 @@ function fakeHost(doc, win, options) {
     'page:vinylEffect': {displayMode: options.mode},
     playing: {playingState: 1, playingMode: 'playOrder', playingVolume: .3}
   };
-  const listeners = new Set(), updates = [];
+  const listeners = new Set(), updates = [], commits = [];
   let clock = 0, deadline, renderPending = false, revision = 0;
   const store = {
     getState: () => state,
@@ -72,19 +73,29 @@ function fakeHost(doc, win, options) {
       else if (type === updatePage && typeof payload?.externalBarHidden === 'boolean') {
         scene.externalBarHidden = payload.externalBarHidden;
         updates.push({at: clock, hidden: scene.externalBarHidden});
-        if (!renderPending) {
+        if (options.commitBeforeNotify) {
+          renderIfChanged();
+          commits.push({
+            hidden: scene.externalBarHidden, revision,
+            header: Boolean(page.querySelector('.page-header')),
+            play: Boolean(footer.querySelector('.play-btn')),
+            rail: Boolean(footer.querySelector(host.rail))
+          });
+        } else if (!renderPending) {
           renderPending = true;
           win.queueMicrotask(() => {
             renderPending = false;
-            if (Boolean(footer.firstElementChild?.matches('[data-idle-placeholder]')) !== scene.externalBarHidden) {
-              renderBars();
-            }
+            renderIfChanged();
           });
         }
       } else throw new Error('未实现的宿主操作 ' + type);
       for (const listener of [...listeners]) listener();
     }
   };
+
+  function renderIfChanged() {
+    if (Boolean(footer.firstElementChild?.matches('[data-idle-placeholder]')) !== scene.externalBarHidden) renderBars();
+  }
 
   function renderBars() {
     const header = page.querySelector('.page-header');
@@ -96,6 +107,15 @@ function fakeHost(doc, win, options) {
         '<div class="page-header draggable"><div class="right draggable"><button>宿主模式</button></div></div>');
       footer.innerHTML = nativeControls;
       footer.querySelector('.middle').__reactFiberTest = {memoizedProps: {store}};
+      if (options.commitBeforeNotify) {
+        const rail = footer.querySelector(host.rail), range = rail.querySelector('input');
+        rail.onclick = event => {
+          const {x, width} = rail.getBoundingClientRect();
+          range.value = String(Math.round((event.clientX - x) / width * 100));
+          rail.style.setProperty('--track-precent', range.value + '%');
+          range.dispatchEvent(new win.Event('input', {bubbles: true}));
+        };
+      }
       footer.querySelector('.play-btn').onclick = () => { clicks.play++; };
       footer.querySelector('[data-testid="tid_playbar_playlist_btn"]').onclick = () => {
         const sheet = doc.createElement('div');
@@ -121,7 +141,7 @@ function fakeHost(doc, win, options) {
   const clicks = {play: 0};
   renderBars();
   return {
-    page, footer, scene, updates, renderBars, clicks, state,
+    page, footer, scene, updates, commits, renderBars, clicks, state,
     move(inside = false) {
       const {x, y, width, height} = footer.querySelector('.play-btn')?.getBoundingClientRect() ?? {};
       const clientX = inside ? x + width / 2 : 1;
@@ -191,7 +211,7 @@ async function verify(name, options, eligible, view) {
     async function settle() { await paint(); await paint(); await paint(); }
 
     const fake = fakeHost(doc, win, options);
-    const {page, footer, scene, updates} = fake;
+    const {page, footer, scene, updates, commits} = fake;
     win.Function('location', 'localStorage', 'css', `
       const host = (${createHostAdapter})();
       (${installPlayback})(css, host);
@@ -226,6 +246,22 @@ async function verify(name, options, eligible, view) {
       return stage;
     }
 
+    function exercise(volumeValue) {
+      const playCount = fake.clicks.play;
+      query('.play-btn')?.click();
+      const volume = query('.hl-volume input');
+      if (volume) {
+        volume.value = String(volumeValue);
+        volume.dispatchEvent(new win.Event('input', {bubbles: true}));
+      }
+      return {play: fake.clicks.play === playCount + 1, volume: fake.state.playing.playingVolume === volumeValue / 100};
+    }
+
+    function countActions() {
+      const hide = updates.filter(update => update.hidden).length;
+      return {hide, restore: updates.length - hide};
+    }
+
     sample(0, '初始');
     fake.move();
     fake.advanceTo(1000);
@@ -250,6 +286,32 @@ async function verify(name, options, eligible, view) {
         '隐藏分支未移除页头并替换页脚子节点');
     }
 
+    if (options.commitBeforeNotify) {
+      result.beforeMove = countActions();
+      result.operationsBeforeMove = null;
+      const hidden = commits[0];
+      check(hidden?.hidden && hidden.revision === 2 && !hidden.header && !hidden.play && !hidden.rail,
+        '订阅通知前未提交隐藏 DOM');
+      check(result.beforeMove.hide === 1 && result.beforeMove.restore === 1,
+        '移动前宿主应收到一次隐藏和一次恢复');
+      if (!idle.hidden) {
+        check(idle.footerRevision === 3 && !idle.initialHeader && !idle.initialPlay && !idle.initialVolume,
+          '移动前未重新挂载控件');
+        const rail = query(host.rail), range = rail?.querySelector('input');
+        if (rail && idle.controls.progress?.hit) {
+          const {x, y, width, height} = rail.getBoundingClientRect();
+          const clientX = x + width / 2, clientY = y + height / 2;
+          doc.elementFromPoint(clientX, clientY).dispatchEvent(new win.MouseEvent('click', {bubbles: true, clientX, clientY}));
+        }
+        result.operationsBeforeMove = {
+          progress: range?.__hlPlayhead?.() === 50,
+          ...exercise(41)
+        };
+        check(Object.values(result.operationsBeforeMove).every(Boolean), '移动前重建的控件未响应操作');
+      }
+      result.commits = commits;
+    }
+
     fake.move();
     await settle();
     const recovered = sample(8000, '移动后');
@@ -262,13 +324,11 @@ async function verify(name, options, eligible, view) {
       !oldRail?.isConnected && query('.hl-volume') && footer.contains(query('.hl-volume')) &&
       (oldVolume === query('.hl-volume') || !oldVolume?.isConnected),
       '页脚重建后控件仍指向旧节点');
-    query('.play-btn')?.click();
-    const volume = query('.hl-volume input');
-    if (volume) {
-      volume.value = '42';
-      volume.dispatchEvent(new win.Event('input', {bubbles: true}));
+    check(Object.values(exercise(42)).every(Boolean), '重建后的播放或音量事件未连接');
+    if (options.commitBeforeNotify) {
+      result.actionCounts = countActions();
+      check(result.actionCounts.hide === 1 && result.actionCounts.restore === 1, '宿主收到重复隐藏或恢复');
     }
-    check(fake.clicks.play === 1 && fake.state.playing.playingVolume === .42, '重建后的播放或音量事件未连接');
     result.updates = updates;
     result.failures = win.__hlFailures ?? [];
     check(!Object.keys(result.failures).length, '注入记录包含故障');
@@ -287,6 +347,7 @@ for (const view of ['lyrics', 'queue', 'none']) {
     rows.push(await verify(name, {...defaults, ...options}, eligible, view));
   }
 }
+rows.push(await verify('经典窗体（先提交 DOM）', {...defaults, commitBeforeNotify: true}, true, 'lyrics'));
 const failed = rows.filter(row => row.errors.length).length;
 result.textContent = JSON.stringify({
   viewport: [innerWidth, innerHeight],
