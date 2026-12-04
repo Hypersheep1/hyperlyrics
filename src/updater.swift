@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReleaseTransport 取回 GitHub 最新发布与资产。CryptoKit、ditto、codesign 校验发布包。部署目录锁与 single-dock 共用。
- * [OUTPUT]: Updater 查询新版，校验后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。
+ * [OUTPUT]: Updater 查询新版，核对必需程序与模块及签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。
  *           GitHubTransport 只走 HTTPS，重定向也不得降级。
  * [POS]: watch-player 的更新层，不含定时与进程状态。只替换后台副本，不改登录项、Node 与 Dock。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -175,15 +175,43 @@ final class Updater {
         try archive.write(to: zip)
         try Updater.run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path])
         let app = unpacked.appendingPathComponent("MeloLyrics.app", isDirectory: true)
-        guard Updater.version(of: app) == release.version,
-              fm.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/watch-player").path) else {
-            throw UpdateFailure("发布包中的 MeloLyrics.app 标识或版本不符，已丢弃。")
+        guard try validatedVersion(of: app) == release.version else {
+            throw UpdateFailure("发布包中的 MeloLyrics.app 版本不符，已丢弃。")
         }
-        try Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
         // 下载不经浏览器，通常没有隔离标记。签名校验通过后仍清理一次，后台助手不会被逐个拦截。
         _ = try? Updater.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", app.path])
         discardStaged()
         try fm.moveItem(at: app, to: staged)
+    }
+
+    private func validatedVersion(of app: URL) throws -> String {
+        func require(_ relativePath: String, type: FileAttributeType) throws -> String {
+            let path = relativePath.isEmpty ? app.path : app.appendingPathComponent(relativePath).path
+            guard (try? fm.attributesOfItem(atPath: path)[.type]) as? FileAttributeType == type else {
+                throw UpdateFailure("更新包缺少预期类型的文件或目录：" + (relativePath.isEmpty ? app.lastPathComponent : relativePath))
+            }
+            return path
+        }
+
+        for directory in ["", "Contents", "Contents/MacOS", "Contents/Resources"] {
+            _ = try require(directory, type: .typeDirectory)
+        }
+        _ = try require("Contents/Info.plist", type: .typeRegular)
+        guard let next = Updater.version(of: app) else {
+            throw UpdateFailure("更新包的应用标识或版本无效。")
+        }
+        for name in ["launch", "watch-player", "single-dock", "render-symbols", "glass-controls"] {
+            let path = try require("Contents/MacOS/" + name, type: .typeRegular)
+            guard fm.isExecutableFile(atPath: path) else { throw UpdateFailure("更新包内的程序不可执行：" + name) }
+        }
+        // 模块清单对应 build.zsh 复制到 Resources 的页面与桥接入口。
+        for name in ["apply-fonts", "backdrop", "beat-tap", "glass-bridge", "host", "lyric-motion",
+                     "playback-style", "playback", "resize-guard", "update-bridge", "update-notice", "word-emphasis"] {
+            let path = try require("Contents/Resources/" + name + ".mjs", type: .typeRegular)
+            guard fm.isReadableFile(atPath: path) else { throw UpdateFailure("更新包内的模块不可读取：" + name) }
+        }
+        try Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+        return next
     }
 
     /// 用暂存版原子替换后台副本，返回新版本。调用方保证网易云与字体脚本均未运行。

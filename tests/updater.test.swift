@@ -1,6 +1,6 @@
 /**
  * [INPUT]: src/updater.swift。ditto 与 codesign 生成临时的签名应用和发布包。假传输层按地址返回本地数据。
- * [OUTPUT]: 验证暂存、原子替换、校验和不符、标识不符、同版本、HTTP 地址与部署锁占用。失败时以非零状态退出。
+ * [OUTPUT]: 验证暂存、原子替换、缺模块、校验和不符、标识不符、同版本、HTTP 地址与部署锁占用。失败时以非零状态退出。
  * [POS]: build.zsh 在编译助手前运行。不联网，只写临时目录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,21 +21,30 @@ struct FakeTransport: ReleaseTransport {
 }
 
 // 生成带指定标识和版本的最小签名应用。
-func makeApp(at app: URL, version: String, id: String = Updater.bundleID) throws {
+func makeApp(at app: URL, version: String, id: String = Updater.bundleID, complete: Bool = true) throws {
     let macos = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
     try fm.createDirectory(at: macos, withIntermediateDirectories: true)
-    let info: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "CFBundleExecutable": "watch-player",
+    let info: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "CFBundleExecutable": "launch",
                                "CFBundlePackageType": "APPL"]
     try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         .write(to: app.appendingPathComponent("Contents/Info.plist"))
-    try fm.copyItem(atPath: "/usr/bin/true", toPath: macos.appendingPathComponent("watch-player").path)
+    for name in ["launch", "watch-player", "single-dock", "render-symbols", "glass-controls"] {
+        try fm.copyItem(atPath: "/usr/bin/true", toPath: macos.appendingPathComponent(name).path)
+    }
+    let resources = app.appendingPathComponent("Contents/Resources", isDirectory: true)
+    try fm.createDirectory(at: resources, withIntermediateDirectories: false)
+    for name in ["apply-fonts", "backdrop", "beat-tap", "glass-bridge", "host", "lyric-motion",
+                 "playback-style", "playback", "resize-guard", "update-bridge", "update-notice", "word-emphasis"] {
+        if !complete && name == "host" { continue }
+        try Data("// fixture\n".utf8).write(to: resources.appendingPathComponent(name + ".mjs"))
+    }
     try Updater.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
 }
 
 // 返回发布源与资产地址到数据的映射。
-func release(_ version: String, id: String = Updater.bundleID, checksum: String? = nil, scheme: String = "https") throws -> [String: Data] {
+func release(_ version: String, id: String = Updater.bundleID, checksum: String? = nil, scheme: String = "https", complete: Bool = true) throws -> [String: Data] {
     let folder = sandbox.appendingPathComponent("release-" + UUID().uuidString, isDirectory: true)
-    try makeApp(at: folder.appendingPathComponent("package/MeloLyrics.app"), version: version, id: id)
+    try makeApp(at: folder.appendingPathComponent("package/MeloLyrics.app"), version: version, id: id, complete: complete)
     let name = "MeloLyrics-\(version)-macOS-universal.zip", zip = folder.appendingPathComponent(name)
     try Updater.run("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", folder.appendingPathComponent("package").path, zip.path])
     let archive = try Data(contentsOf: zip)
@@ -106,6 +115,14 @@ scenario("locked") { installed in
     expect(Updater.version(of: updater.staged) == "1.0.4", "锁冲突后丢失了暂存版")
 }
 
+scenario("incomplete-release") { installed in
+    let updater = try Updater(installed: installed, transport: FakeTransport(files: try release("1.0.4", complete: false)))
+    expect((try? updater.check()) == nil && !fm.fileExists(atPath: updater.staged.path), "24：缺普通模块的签名包被暂存")
+    expect(Updater.version(of: installed) == "1.0.3", "24：后台副本改变")
+    let leftovers = try fm.contentsOfDirectory(atPath: updater.root.path)
+    expect(!leftovers.contains { $0.hasPrefix(".download-") }, "24：暂存临时目录没有清理")
+}
+
 try? fm.removeItem(at: sandbox)
-if failures.isEmpty { print("updater：版本比较与 6 个场景全部通过") }
+if failures.isEmpty { print("updater：版本比较与 7 个场景全部通过") }
 else { FileHandle.standardError.write(Data(("updater 失败：\n" + failures.joined(separator: "\n") + "\n").utf8)); exit(1) }
