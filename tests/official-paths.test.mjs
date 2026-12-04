@@ -1,6 +1,6 @@
 /**
  * [INPUT]: apply-fonts.mjs 的 officialPaths 与 findOfficialPaths。临时目录模拟 App Store 新装的 NeteaseMusic.app。
- * [OUTPUT]: 验证官方目录与主程序路径还原成磁盘上的大小写。核对候选包标识；低层路径还原在目录缺失时保留原路径。
+ * [OUTPUT]: 验证官方目录与主程序路径还原成磁盘上的大小写。核对候选包标识。低层路径还原在目录缺失时保留原路径。验证枚举跳过空 URL。
  * [POS]: 回归 1.0.3 在 NeteaseMusic.app 上静默跳过接管的问题。只写临时目录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

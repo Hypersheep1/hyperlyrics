@@ -1,7 +1,7 @@
 #!/bin/zsh
 # [INPUT]: 同目录的签名应用或构建源码、官方网易云和当前用户的运行环境。
 # [OUTPUT]: 解除同包应用与卸载命令的下载隔离，安装并校验 MeloLyrics 登录项，退出并重新打开网易云音乐。原名 HyperLyrics 的部署由 single-dock 迁移。
-#           找不到 Node 22 时才下载专用运行环境。专用运行环境卸载后仍保留，重新部署直接复用。
+#           仅使用能验证版本的绝对 Node 路径。找不到 Node 22 时才下载专用运行环境。专用运行环境卸载后仍保留，重新部署直接复用。
 #           按磁盘上的大小写识别官方网易云。重开时跳过缺少应用路径的进程记录。
 # [POS]: 从 Finder 部署发布包。用户只需放行本命令一次。single-dock 负责安装事务与 Dock。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -30,7 +30,7 @@ export PATH="$support/runtime/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/
 runtime=''
 for dir in "${path[@]}"; do
   candidate="$dir/node"
-  if [[ -x $candidate ]] && "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+  if [[ $dir == /* && -f $candidate && -x $candidate ]] && "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
     runtime="$candidate"
     break
   fi

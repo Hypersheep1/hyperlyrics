@@ -1,5 +1,5 @@
-"""[INPUT]: 读取 single-dock、NodeRuntime 与 Finder 入口。用临时目录模拟部署、Dock 和 launchd。
-[OUTPUT]: 检查注册、运行、过渡、启动上限及同名任务的所有权。
+"""[INPUT]: 读取安装命令、安装助手、宿主选择、NodeRuntime 与 Finder 入口。用临时树模拟 Dock 和 launchd。
+[OUTPUT]: 检查服务健康、部署所有权、路径选择、卸载保护和 Dock 写入回滚。
 [POS]: 运行隔离副本，不运行实际部署入口。参数指向 scratchpad 中的工作目录。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -341,4 +341,20 @@ def official_candidates(root, home, support, agent, official, release, *, case):
 for case, expected in [('alternate', 'open'), ('duplicate', 'alert'), ('missing', 'alert'), ('wrong-id', 'alert')]:
     check('I37 Finder 宿主人选 ' + case, run('running', 'finder',
           prepare=lambda *paths: official_candidates(*paths, case=case)), (expected, []))
+def install_node_path():
+    root = Path(tempfile.mkdtemp(dir=work))
+    write(root / 'relative/node', '#!/bin/sh\nexit 0\n', True)
+    (root / 'directory/node').mkdir(parents=True)
+    absolute = root / 'absolute'
+    write(absolute / 'node', '#!/bin/sh\nexit 0\n', True)
+    script = (src.parent / 'Install.command').read_text()
+    start = script.index("runtime=''")
+    end = script.index('# 专用运行环境', start)
+    text = script[start:end] + '\nprint -r -- "$runtime"'
+    result = subprocess.run(['/bin/zsh', '-c', text], cwd=root,
+                            env={'PATH': f'relative:{root / "directory"}:{absolute}'},
+                            text=True, capture_output=True, check=True, timeout=15)
+    return result.stdout.strip() == str(absolute / 'node')
+
+check('M13 安装运行时跳过相对路径与目录', install_node_path(), True)
 sys.exit(bool(failures))
