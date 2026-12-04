@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 序列化正式歌词渲染器，注入原生歌词列表、合成 YRC 和播放器时钟。
-  [OUTPUT]: 核对重复句的逐词归属、实际定位指令、时间索引与暂停恢复。
+  [OUTPUT]: 核对重复句的逐词归属、实际定位指令、时间索引、暂停恢复与滑块量化。
   [POS]: 每个用例使用独立文档。逐项记录实测值，保留同批对照结果。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -36,7 +36,7 @@ async function fixture({lines, yrc=[], at=5, step='any', precise=true}, verify) 
       [data-hl-layout] .hl-stage {inset:0;--hl-size:22px}
     </style><main class="VinylPageContainer_test">
       <div data-hl-layout="portrait"><div class="area lyric-mode"><ul class="lyric"></ul></div></div>
-      <div class="page-footer"><div class="slider-vinyl"><input type="range" max="1000" step="${step}" value="${at}"></div></div>
+      <div class="page-footer"><div class="slider-vinyl"><input type="range" min="0" max="1000" step="${step}" value="${at}"></div></div>
     </main>`;
     const list=doc.querySelector('ul'), slider=doc.querySelector('input');
     const playing={resourceTrackId:'123',playingState:1}, seeks=[];
@@ -116,6 +116,32 @@ await test('M3 面板重建且滑块缺席',[true,true],()=>fixture(repeated,asy
   const resumed=clock(), stalled=clock(10000);
   sample(7);
   return [resumed>=5000 && resumed<=5500 && stalled===6000,clock()>=7000 && clock()<=7050];
+}));
+
+const coarse={lines:[[5,'旧句'],[5.25,'新句'],[6,'拖动句'],[20,'定位句']],at:5.35};
+for(const [id,step,value] of [['L47','1',5],['L48','.1',5.4]]) {
+  await test(id,[value,5350,'5.25'],()=>fixture({...coarse,step},({slider,clock,read})=>
+    [slider.valueAsNumber,clock(),read()]));
+}
+await test('A02 暂停拖动与真实定位',[6000,6000,6350,20000],()=>fixture({...coarse,step:'1'},async ({win,slider,sample,clock,update})=>{
+  const rail=slider.closest('.slider-vinyl');
+  sample(5.85);
+  rail.classList.add('dragging');
+  slider.value=6;
+  const duringDrag=clock();
+  slider.dispatchEvent(new win.Event('input',{bubbles:true}));
+  rail.classList.remove('dragging');
+  const beforeSample=clock();
+  sample(6.35);
+  await update();
+  const afterSample=clock();
+  slider.value=20;
+  return [duringDrag,beforeSample,afterSample,clock()];
+}));
+await test('A02 仅有滑块',[6000,'6'],()=>fixture({...coarse,step:'1',precise:false},async ({slider,clock,read,update})=>{
+  slider.value=6;
+  await update();
+  return [clock(),read()];
 }));
 
 const result=document.querySelector('#result');

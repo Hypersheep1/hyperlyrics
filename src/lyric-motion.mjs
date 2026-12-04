@@ -1,6 +1,6 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
- * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。
+ * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
  * [POS]: 播放页按帧绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -109,12 +109,11 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     cancelReturn();
     manualUntil=0;
     clock = NaN;
-    running = false;
+    seekingRange = null;
     releaseSeek();
     controller?.abort();
-    clearWords();
+    setActiveRow();
     timedLines.clear();
-    row=null;
     creditText.clear();
     dirty=true;
     if (!/^\d+$/.test(id)) return;
@@ -125,7 +124,6 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       const data = await response.json();
       if (controller !== request || request.signal.aborted) return;
       ({lines:timedLines,credits:creditText}=host.lyricTimings(data,normalize));
-      row=null;
       dirty=true;
     } catch { /* 无逐词数据时沿用行级高亮。 */ }
   }
@@ -148,6 +146,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
               if (value?.current == null || !Number.isFinite(seconds)) return;
               clock=seconds*1000;
               sample=performance.now();
+              seekingRange=null;
               running=isPlaying(store?.getState().playing);
             });
           }
@@ -688,7 +687,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     if(slider.dataset.hlElapsed!==a) slider.dataset.hlElapsed=a;
     if(slider.dataset.hlRemaining!==b) slider.dataset.hlRemaining=b;
   }
-  let range, lastConnect=-Infinity;
+  let range, seekingRange, lastConnect=-Infinity;
+  document.addEventListener('input',event=>{if(event.target===range) seekingRange=range;},true);
   function waitForAudio(request,state,now) {
     if(!request.loading) return false;
     if(now-request.issued>10000) {request.loading=false;return false;}
@@ -713,12 +713,12 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     if(playing && !running) resumedAt=performance.now();
     running=playing;
     const advance=running?Math.max(0,Math.min(now-Math.max(sample,resumedAt),1000))*(state.playingSpeed||1):0;
-    let position=clock+advance+(state?.freeTrialInfo?.start||0)*1000;
-    const slider=range?.valueAsNumber*1000;
-    if(Number.isFinite(slider) && (!Number.isFinite(position)||Math.abs(position-slider)>(running?1250:180))) {
-      position=running && range.__hlPlayhead ? range.__hlPlayhead(state.resourceTrackId)*1000 : slider;
-    }
-    return position;
+    const position=clock+advance+(state?.freeTrialInfo?.start||0)*1000, slider=range?.valueAsNumber*1000;
+    if(!Number.isFinite(slider)) return position;
+    if(range===seekingRange || range.closest(host.rail)?.classList.contains('dragging')) return slider;
+    const tolerance=running?1250:Math.max(180,(Number(range.step||1)||0)*1000);
+    if(Math.abs(position-slider)<=tolerance) return position;
+    return running && range.__hlPlayhead ? range.__hlPlayhead(state.resourceTrackId)*1000 : slider;
   }
   function positionAt(now,state) {
     return pendingSeek && state && pendingSeek.trackId===state.resourceTrackId ? pendingSeek.time : mediaPosition(now,state);
