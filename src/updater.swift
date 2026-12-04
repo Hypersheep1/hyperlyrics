@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReleaseTransport 取回 GitHub 最新发布与资产。CryptoKit、ditto、codesign 校验发布包。部署目录锁与 single-dock 共用。
- * [OUTPUT]: Updater 查询新版，核对必需程序与模块及签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。检查失败时保留有效暂存的就绪状态。
+ * [OUTPUT]: Updater 查询新版，核对必需程序、入口静态依赖与签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。检查失败时保留有效暂存的就绪状态。
  *           GitHubTransport 只走 HTTPS，拒绝降级重定向。按接收字节取消超限请求。
  * [POS]: watch-player 的更新层，不含定时与进程状态。只替换后台副本，不改登录项、Node 与 Dock。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -245,13 +245,24 @@ final class Updater {
             let path = try require("Contents/MacOS/" + name, type: .typeRegular)
             guard fm.isExecutableFile(atPath: path) else { throw UpdateFailure("更新包内的程序不可执行：" + name) }
         }
-        // 模块清单对应 build.zsh 复制到 Resources 的页面与桥接入口。
-        for name in ["apply-fonts", "backdrop", "beat-tap", "glass-bridge", "host", "lyric-motion",
-                     "playback-style", "playback", "resize-guard", "update-bridge", "update-notice", "word-emphasis"] {
-            let path = try require("Contents/Resources/" + name + ".mjs", type: .typeRegular)
-            guard fm.isReadableFile(atPath: path) else { throw UpdateFailure("更新包内的模块不可读取：" + name) }
-        }
         try Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+
+        // build.zsh 将模块平铺到 Resources。沿用顶格、单行的同目录静态导入和转导出。
+        let imports = try NSRegularExpression(
+            pattern: #"(?m)^(?:import[ \t]+(?:[^'"\r\n]+[ \t]+from[ \t]+)?|export[ \t]+[^'"\r\n]+[ \t]+from[ \t]+)(['"])\./([A-Za-z0-9_-]+\.mjs)\1"#
+        )
+        var pending = ["apply-fonts.mjs"]
+        var checked = Set<String>()
+        while let name = pending.popLast() {
+            guard checked.insert(name).inserted else { continue }
+            let path = try require("Contents/Resources/" + name, type: .typeRegular)
+            let source = try String(contentsOfFile: path, encoding: .utf8)
+            for match in imports.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+                if let module = Range(match.range(at: 2), in: source) {
+                    pending.append(String(source[module]))
+                }
+            }
+        }
         return next
     }
 

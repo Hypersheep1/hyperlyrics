@@ -21,6 +21,6 @@
 - `node-runtime.swift` 为部署和监听器查找并校验 Node.js 22 及以上版本。
 - `single-dock.swift` 安装及校验当前用户的监听项、Node、签名副本和 Dock 位置。官方路径与 Dock 路径都还原成磁盘拼写再比较。记录监听器输出。回滚逐步尝试并保留原始错误。remove 只清理已识别的部署、自动更新暂存目录和日志，保留专用 Node 运行时。原名 HyperLyrics 的登录项被识别为本应用：install 接管后删除旧包名副本与旧日志，remove 新旧一并清理。verify 要求登录项指向新包名。
 - `watch-player.swift` 监听官方进程启动，按 PID 串行启动字体客户端。官方目录用 resolvingSymlinksInPath 还原磁盘拼写后比较。Node 路径失效时查找备用运行时。没有可用版本时写日志后正常退出。从部署目录运行时调度自动更新：启动 20 秒后检查，之后每 6 小时一次，失败后 30 分钟重试，SIGUSR1 立即检查。AutomaticUpdates 设为 false 时停止定时检查。网易云与字体脚本都退出后在主线程替换后台副本，再 execv 新版监听器。
-- `updater.swift` 更新层，不含定时与进程状态。经 ReleaseTransport 读取 GitHub 最新发布，核对 SHA-256、GitHub digest、必需程序与模块、代码签名、应用标识与版本，暂存到 update/MeloLyrics.app。替换持有与 single-dock 相同的部署目录锁，在锁内重验候选包并读取当前安装版本，再用 RENAME_SWAP 原子交换。启动和检查复用也重验暂存包。只替换后台副本，登录项、Node 与 Dock 的变更仍需 Install.command。检查失败但仍有有效暂存包时保留就绪版本。GitHubTransport 只走 HTTPS，接收响应时按字节限额，User-Agent 只含版本号。
+- `updater.swift` 更新层，不含定时与进程状态。经 ReleaseTransport 读取 GitHub 最新发布，核对 SHA-256、GitHub digest、必需程序、入口静态依赖、代码签名、应用标识与版本，暂存到 update/MeloLyrics.app。替换持有与 single-dock 相同的部署目录锁，在锁内重验候选包并读取当前安装版本，再用 RENAME_SWAP 原子交换。启动和检查复用也重验暂存包。从 apply-fonts.mjs 逐层检查同目录静态依赖。包内相对导入与转导出沿用顶格单行写法。只替换后台副本，登录项、Node 与 Dock 的变更仍需 Install.command。检查失败但仍有有效暂存包时保留就绪版本。GitHubTransport 只走 HTTPS，接收响应时按字节限额，User-Agent 只含版本号。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
