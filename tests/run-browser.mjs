@@ -1,7 +1,7 @@
 /**
  * [INPUT]: tests/ 的 HTML 夹具、本机 Chromium 可执行文件和 compat-css.mjs 的 CSS 过滤规则。
- * [OUTPUT]: 按引擎、媒体偏好、视口输出 JSON 逐格结果、日志、像素读数和汇总。
- * [POS]: 在回环服务器上提供仓库文件，经独立 Chromium 配置和 CDP 会话运行夹具。
+ * [OUTPUT]: 输出请求的图形后端配置及各引擎、媒体偏好、视口的结果、日志和像素读数。
+ * [POS]: 经回环服务器和独立 CDP 会话运行夹具。由浏览器选择图形后端，或显式请求 SwiftShader。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { spawn } from 'node:child_process';
@@ -23,11 +23,16 @@ const engines = {
   chromium: process.env.CHROMIUM_EXECUTABLE || '/Applications/Chromium.app/Contents/MacOS/Chromium',
   chromium116: process.env.MELO_CHROME116,
 };
+const graphicsFlags = {
+  default: [],
+  swiftshader: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+};
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     engine: { type: 'string', multiple: true },
     browser: { type: 'string' },
+    graphics: { type: 'string', default: 'default' },
     motion: { type: 'string', default: 'both' },
     viewport: { type: 'string', multiple: true },
     compat: { type: 'string', default: 'native' },
@@ -228,7 +233,7 @@ async function runEngine(engine, binary, cdpPort, cells, origin, seconds, artifa
     '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
-    '--use-angle=swiftshader', '--enable-unsafe-swiftshader', `--user-data-dir=${profile}`,
+    ...graphicsFlags[values.graphics], `--user-data-dir=${profile}`,
     '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${cdpPort}`, 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '', endpoint;
@@ -286,9 +291,11 @@ async function main() {
   if (values.help) {
     console.log('node tests/run-browser.mjs [case.html] [--engine chrome|chromium|chromium116] [--browser PATH]\n'
       + '  [--motion default|reduce|both] [--viewport WIDTHxHEIGHT] [--compat native|116|both]\n'
-      + '  [--port 0] [--cdp-port 0] [--timeout 秒] [--artifacts 目录]');
+      + '  [--port 0] [--cdp-port 0] [--timeout 秒] [--artifacts 目录]\n'
+      + '  [--graphics default|swiftshader]（默认由浏览器选择图形后端）');
     return;
   }
+  if (!Object.hasOwn(graphicsFlags, values.graphics)) throw Error('--graphics 只接受 default 或 swiftshader');
   const { selected, modes, motions, sizes } = configurations();
   const available = (await readdir(join(root, 'tests'))).filter(file => file.endsWith('.html')).sort();
   const tests = positionals.length ? positionals.map(file => basename(file.endsWith('.html') ? file : file + '.html')) : available;
@@ -322,7 +329,7 @@ async function main() {
   }
   const totals = {};
   for (const row of rows) totals[row.status] = (totals[row.status] ?? 0) + 1;
-  console.log(JSON.stringify({ origin, totals, rows }, null, 2));
+  console.log(JSON.stringify({ origin, graphics: values.graphics, totals, rows }, null, 2));
   if (rows.some(row => row.status !== 'passed')) process.exitCode = 1;
 }
 

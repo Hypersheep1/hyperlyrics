@@ -5,7 +5,7 @@
 - `injection.test.mjs` 用正式页面源码检查两种启动时机的故障隔离、去重和等长样式表更新。
 - `host-compat.test.mjs` 检查正式注入源码的 Chromium 116 兼容写法及 CSS 过滤对照。允许同一规则内有效的 `-webkit-background-clip:text` 后备。
 - `compat-css.mjs` 从注入模板提取 CSS。静态扫描与回环响应过滤共用已确认的版本规则。
-- `run-browser.mjs` 启动本机 Chromium，用独立配置和回环端口运行全部 HTML 夹具。每格记录实测视口、媒体偏好、异常、日志和断言。标准输出为 JSON，标准错误输出进度。
+- `run-browser.mjs` 启动本机 Chromium，用独立配置和回环端口运行全部 HTML 夹具。JSON 记录请求的图形后端配置。每格记录实测视口、媒体偏好、异常、日志和断言。标准错误输出进度。
 - `fallback-clip.html` 使用正式逐词后备样式。用矩阵入口读取截图，确认亮字形及黑色空白同时存在。
 - `official-paths.test.mjs` 在临时目录模拟 App Store 新装的 NeteaseMusic.app，检查官方目录与主程序还原成磁盘拼写。目录缺失时保留原路径。
 - `update-bridge.test.mjs` 检查包内版本读取、旧副本状态的处理、连接与问候时推送、状态文件替换后推送给所有页面，以及检查请求的转交。
@@ -28,6 +28,7 @@
 用 `node tests/run-browser.mjs fallback-clip --compat both --motion reduce --viewport 360x760` 单独对照像素。
 设置 `MELO_CHROME116` 为本机旧版浏览器可执行文件，再加 `--engine chromium116` 跑原生 116。
 重复 `--engine` 对照多引擎。自定义 Chromium 路径用 `--browser`。用 `--help` 查询尺寸、端口及超时选项。
+`--graphics default` 由浏览器选择图形后端。`--graphics swiftshader` 强制请求 SwiftShader，供软件渲染对照。JSON 的 `graphics` 记录请求值。
 用 `--artifacts` 保存像素夹具 PNG。退出码 0 表示全部格通过。
 `--compat 116` 过滤响应内的 CSS 模板、样式块和样式表。原生 116 用于检查解析及运行行为。
 
