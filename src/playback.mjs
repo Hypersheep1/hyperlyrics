@@ -1,5 +1,5 @@
 /**
- * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
+ * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。封面工厂同步图片与动画。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
  * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
@@ -9,11 +9,12 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
+import { createPlaybackArtwork } from './playback-artwork.mjs';
 
-export function installPlayback(css, host = createHostAdapter()) {
+export function installPlayback(css, host = createHostAdapter(), createArtwork = createPlaybackArtwork) {
   if (location.protocol !== 'orpheus:') return;
   if (!document.head || !document.body) {
-    document.addEventListener('DOMContentLoaded', () => installPlayback(css, host), { once: true });
+    document.addEventListener('DOMContentLoaded', () => installPlayback(css, host, createArtwork), { once: true });
     return;
   }
   const controlsVersion = '5';
@@ -37,93 +38,19 @@ export function installPlayback(css, host = createHostAdapter()) {
   let lyricsShown = true;
   try { lyricsShown = localStorage.getItem('hl-lyrics') !== 'off'; } catch {}
 
-  function loadArtwork(state,image,url) {
-    if(state.imageUrl!==url) {
-      state.imageUrl=url;
-      state.source='url('+JSON.stringify(url)+')';
-      state.requestSize=0;
-      state.request=null;
-    }
-    const pixels=Math.min(state.art.clientWidth,state.art.clientHeight)*devicePixelRatio;
-    const size=Math.min(2048,Math.ceil(pixels/128)*128);
-    const thumbnail=/([?&]thumbnail=)\d+y\d+(?=&|$)/;
-    if(!thumbnail.test(url) || size<=Math.max(state.requestSize,image.naturalWidth)) return;
-    const request=new Image();
-    state.request=request;
-    state.requestSize=size;
-    request.src=url.replace(thumbnail,(_,prefix)=>prefix+size+'y'+size);
-    request.decode().then(()=>{
-      if(state.request!==request || !state.art.isConnected || request.naturalWidth<image.naturalWidth) return;
-      state.source='url('+JSON.stringify(request.src)+')';
-      if(!state.swap) state.art.style.setProperty('--hl-art-image',state.source);
-    }).catch(()=>{ /* 高清图不可用时保留网易云详情页提供的图片。 */ });
-  }
-  function currentCoverScale(art) {
-    const transform=getComputedStyle(art).transform;
-    return transform==='none'?1:new DOMMatrixReadOnly(transform).a;
-  }
-  function updateCoverPlayback(state,playingState) {
-    // 队列切换期间会短暂进入 Stop。只有 Pause 和 Playing 改变封面尺寸。
-    if(playingState!==1 && playingState!==2) return;
-    const paused=playingState===1;
-    if(state.paused===paused) return;
-    const initial=state.paused===undefined;
-    state.paused=paused;
-    const end=paused ? .73 : 1;
-    const start=initial?end:currentCoverScale(state.art);
-    state.turn?.cancel();
-    state.art.toggleAttribute('data-hl-paused',paused);
-    if(start===end || state.art.parentElement?.dataset.hlLayout!=='wide' ||
-       matchMedia('(prefers-reduced-motion:reduce)').matches) return;
-    // 暂停时收拢，恢复时越过原尺寸再回稳。
-    const curve=paused
-      ? [[0,0],[33,.045],[67,.17],[100,.32],[133,.47],[167,.61],[200,.72],[267,.86],[333,.93],[433,.975],[533,.99],[700,1]]
-      : [[0,0],[33,.075],[67,.25],[100,.49],[133,.72],[167,.88],[200,.98],[233,1.045],[267,1.08],[300,1.09],[333,1.08],[400,1.05],[467,1.012],[533,.99],[600,.985],[767,1]];
-    const duration=curve[curve.length-1][0];
-    state.turn=state.art.animate(curve.map(([time,p])=>({
-      offset:time/duration,transform:'scale('+(start+(end-start)*p)+')'
-    })),{id:'hl-cover-playback',duration});
-  }
   function sync(layout, select) {
     const state=mounts.get(layout),page=state.page;
     select.value = preferred;
     if (preferred === 'original') {
       delete layout.dataset.hlLayout;
       page?.removeAttribute('data-hl-player');
+      state.artwork.clear();
       return;
     }
     const mode = preferred === 'auto' ? (wideWindow.matches ? 'wide' : 'portrait') : preferred;
     if (layout.dataset.hlLayout !== mode) layout.dataset.hlLayout = mode;
     if (page && page.dataset.hlPlayer!==mode) page.dataset.hlPlayer=mode;
-    const image = layout.querySelector(host.cover);
-    const url = image?.currentSrc || image?.src;
-    if(layout.dataset.hlLayout==='portrait' && state.turn?.id==='hl-cover-playback') state.turn.cancel();
-    if (!url) return;
-    const bar=layout.closest(host.page)?.querySelector('.page-footer #page_pc_mini_bar');
-    let track;
-    try { track=JSON.parse(bar?.getAttribute('data-log')||'{}').params?.s_cid; } catch {}
-    loadArtwork(state,image,url);
-    const changed=state.track && track && track!==state.track;
-    if(track) state.track=track;
-    if(changed && !state.paused && !matchMedia('(prefers-reduced-motion:reduce)').matches && layout.clientWidth) {
-      const start=currentCoverScale(state.art);
-      state.turn?.cancel();
-      clearTimeout(state.swap);
-      // 切歌时在谷底换图。四边关于中心对称。
-      const samples=[[0,1],[33,.974],[66,.933],[100,.891],[166,.821],[233,.785],[333,.749],
-        [466,.734],[533,.744],[600,.820],[666,.909],[733,.986],[800,1.021],[833,1.025],
-        [900,1.019],[1000,1.006],[1066,1],[1133,.998],[1333,1]];
-      state.turn=state.art.animate(samples.map(([time,scale])=>{
-        const value=time<466 ? .734+(start-.734)*(scale-.734)/.266 : scale;
-        return {offset:time/1333,transform:'scale('+value+')'};
-      }),{duration:1333});
-      state.swap=setTimeout(()=>{
-        state.art.style.setProperty('--hl-art-image',state.source);
-        state.swap=null;
-      },516);
-    } else if(!state.swap) {
-      state.art.style.setProperty('--hl-art-image',state.source);
-    }
+    state.artwork.sync();
   }
   function mountVolume(footer,store) {
     const group=document.createElement('div');
@@ -414,7 +341,7 @@ export function installPlayback(css, host = createHostAdapter()) {
       if(scene && page.dataset.hlScene!==view) page.dataset.hlScene=view;
       state.railKeeper.refresh();
       state.volume.refresh(playing.playingVolume);
-      updateCoverPlayback(state,playing.playingState);
+      if(page.dataset.hlPlayer) state.artwork.updatePlayback(playing.playingState);
       const mode=playing.playingMode;
       if(last===mode) return;
       last=mode;
@@ -725,7 +652,7 @@ export function installPlayback(css, host = createHostAdapter()) {
         try { localStorage.setItem('hl-playback-layout',preferred); } catch {}
         for (const [element, item] of mounts) {sync(element,item.select);item.railKeeper?.refresh();}
       };
-      state = {art,select,page};
+      state = {art,select,page,artwork:createArtwork(art,layout,page,host)};
       // 标签只在歌词视图且歌曲页完全展开时参与。右上角模式键由网易云重建时按需重新查找。
       let modeEntry;
       state.reveal=bindReveal(page,()=>{
@@ -753,8 +680,7 @@ export function installPlayback(css, host = createHostAdapter()) {
     item.pageMotion?.dispose();
     item.railKeeper?.dispose();
     item.likeObserver?.disconnect();
-    clearTimeout(item.swap);
-    item.turn?.cancel();
+    item.artwork.clear();
     for(const node of [item.art,item.select,item.actions,item.volume?.group,item.views?.group]) node?.remove();
     item.modeButtons?.forEach(button=>button.remove());
     for(const name of ['data-hl-player','data-hl-scene','data-hl-view']) item.page.removeAttribute(name);
@@ -767,9 +693,11 @@ export function installPlayback(css, host = createHostAdapter()) {
   }
   let scheduled = false;
   const observer = new MutationObserver(records => {
-    if (scheduled || !records.some(r => r.type === 'attributes' ? (r.target.closest('.vinyl') || r.target.matches('.page-footer #page_pc_mini_bar')) :
+    if (scheduled || !records.some(r => r.type === 'attributes' ? (r.target.matches(host.cover) || r.target.matches('.page-footer #page_pc_mini_bar')) :
       [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1 &&
-        (n.matches(layoutSelector + ',.tab-group,.vinyl,.vinyl img,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist') || n.querySelector(layoutSelector + ',.tab-group,.page-footer,.middle,#page_pc_playlist'))))) return;
+        (n.matches(layoutSelector + ',.tab-group,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist') ||
+         n.querySelector(layoutSelector + ',.tab-group,.page-footer,.middle,#page_pc_playlist') ||
+         (r.target.closest?.(layoutSelector) && (n.matches('img') || n.querySelector('img'))))))) return;
     scheduled = true;
     requestAnimationFrame(() => { scheduled = false; scan(); });
   });
@@ -784,10 +712,13 @@ export function installPlayback(css, host = createHostAdapter()) {
     clearTimeout(resizeTimer);
     resizeTimer=setTimeout(()=>{resizing=false;refreshSizes();},host.resizeDelay);
   },true);
-  document.addEventListener('load', e => {
-    const layout = e.target.closest?.('.vinyl')?.closest(layoutSelector);
-    if (layout && mounts.has(layout)) sync(layout,mounts.get(layout).select);
-  },true);
+  function coverChanged(event) {
+    if (!event.target.matches?.(host.cover)) return;
+    const layout=event.target.closest(layoutSelector),state=mounts.get(layout);
+    if(state && preferred!=='original') state.artwork.sync();
+  }
+  document.addEventListener('load',coverChanged,true);
+  document.addEventListener('error',coverChanged,true);
   // 页脚可晚于播放详情挂载，也可在原节点内被 React 重建。
   setInterval(()=>{
     for(const [layout,state] of mounts) {

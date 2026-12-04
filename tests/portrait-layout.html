@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  [INPUT]: 播放页、歌词渲染器及播放页样式。
+  [INPUT]: 播放页、封面工厂、歌词渲染器及播放页样式。
   [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。
   [POS]: 在四种独立视口内渲染歌曲页并往返原版布局。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -12,6 +12,7 @@
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
 import { installPlayback } from '../src/playback.mjs';
+import { createPlaybackArtwork } from '../src/playback-artwork.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
 import { installLyricMotion } from '../src/lyric-motion.mjs';
 
@@ -64,7 +65,7 @@ async function verify(width, height) {
     const store = {getState:()=>state,subscribe:()=>()=>{},dispatch(){}};
     query('.middle').__reactFiberTest = list.__reactFiberTest = {memoizedProps:{store}};
     const location = {protocol:'orpheus:'};
-    win.Function('location','localStorage','rules','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(rules)')(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
+    win.Function('location','localStorage','rules','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(rules,undefined,'+createPlaybackArtwork+')')(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
     win.Function('location','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')()')(location);
     await paint(); await paint();
     const rect = s => query(s).getBoundingClientRect();

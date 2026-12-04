@@ -3,7 +3,7 @@
  *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。向监听器报告已接管的 PID。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
- *           先装入播放控件和歌词，再启用依赖播放时钟的背景。
+ *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
  * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,6 +14,7 @@ import { installLyricMotion } from './lyric-motion.mjs';
 import { installBackdrop } from './backdrop.mjs';
 import { createBeatTap } from './beat-tap.mjs';
 import { installPlayback } from './playback.mjs';
+import { createPlaybackArtwork } from './playback-artwork.mjs';
 import { playbackStyle } from './playback-style.mjs';
 import { installResizeGuard } from './resize-guard.mjs';
 import { startGlass } from './glass-bridge.mjs';
@@ -245,7 +246,7 @@ export function documentSource(css) {
   const modules = [
     ['resize-guard',installResizeGuard,''],
     ['typography',applyTypography,''],
-    ['playback',installPlayback,JSON.stringify(css)+',host'],
+    ['playback',installPlayback,JSON.stringify(css)+',host,'+createPlaybackArtwork],
     ['update-notice',installUpdateNotice,''],
     ['lyric-motion',installLyricMotion,createWordEmphasis+',host'],
     ['backdrop',installBackdrop,createBeatTap+',host'],
