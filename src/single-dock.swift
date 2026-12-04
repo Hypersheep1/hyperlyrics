@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -92,6 +92,40 @@ func makeAgent() throws -> Data {
                           "RunAtLoad":true, "KeepAlive":["SuccessfulExit":false], "ThrottleInterval":10] as Plist)
 }
 func loaded() throws -> Bool { try run("/bin/launchctl", ["print", job], check: false).0 == 0 }
+enum WatchJob {
+    case unregistered, foreign, starting, stopped, running
+}
+
+func watchJob(config: Data?) throws -> WatchJob {
+    let (status, output) = try run("/bin/launchctl", ["print", job], check: false)
+    guard status == 0 else { return .unregistered }
+    guard let config, let expected = try parse(config)["ProgramArguments"] as? [String] else {
+        return .foreign
+    }
+    let lines = output.split(separator: "\n")
+    guard lines.contains(Substring("\tpath = " + agent.path)),
+          let start = lines.firstIndex(of: "\targuments = {") else { return .foreign }
+    let arguments = lines.dropFirst(start + 1).prefix { $0.hasPrefix("\t\t") }.map { String($0.dropFirst(2)) }
+    guard arguments == expected else { return .foreign }
+    if lines.contains("\tstate = running"),
+       let pid = lines.first(where: { $0.hasPrefix("\tpid = ") }),
+       let value = Int32(pid.dropFirst("\tpid = ".count)), value > 0 {
+        return .running
+    }
+    return lines.contains("\tstate = not running") ? .stopped : .starting
+}
+
+func waitForWatchJob(config: Data) throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
+    repeat {
+        let status = try watchJob(config: config)
+        if status == .running { return }
+        if status == .foreign { break }
+        Thread.sleep(forTimeInterval: 0.1)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    throw Failure("登录项未进入运行状态。")
+}
+
 func unload() throws { try run("/bin/launchctl", ["bootout", job]) }
 func load() throws { try run("/bin/launchctl", ["bootstrap", gui, agent.path]) }
 
@@ -210,8 +244,9 @@ struct Rollback {
 func install() throws {
     let originalList = try pins(), originalIndex = try slot(in: originalList)
     let originalPin = originalIndex.flatMap { tileURL(originalList[$0]) }
-    let oldAgent = try existingAgent(), wasLoaded = try loaded()
-    guard !wasLoaded || oldAgent != nil else { throw Failure("同名后台任务已由其他配置注册。") }
+    let oldAgent = try existingAgent(), previousJob = try watchJob(config: oldAgent)
+    guard previousJob != .foreign else { throw Failure("同名后台任务已由其他配置注册。") }
+    let wasLoaded = previousJob != .unregistered
     guard Bundle(url: source)?.bundleIdentifier == launcherID, Bundle(url: official)?.bundleIdentifier == officialID,
           fm.isExecutableFile(atPath: source.appendingPathComponent("Contents/MacOS/watch-player").path),
           source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 安装，并检查官方网易云是否位于应用程序目录。") }
@@ -242,7 +277,10 @@ func install() throws {
             changedConfig = true
         }
         if !wasLoaded || stopped { try load(); started = true }
-        guard try loaded() else { throw Failure("登录项未启动。") }
+        if wasLoaded, !stopped, previousJob == .stopped, try watchJob(config: config) == .stopped {
+            try run("/bin/launchctl", ["kickstart", job])
+        }
+        try waitForWatchJob(config: config)
         try setPin(official, removeRecentDuplicates: true)
     } catch {
         var rollback = Rollback()
@@ -282,8 +320,9 @@ func retirePrevious() throws {
 func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
     let list = try pins(), index = try slot(in: list, includingLegacy: includingLegacy)
     let originalPin = index.flatMap { tileURL(list[$0]) }
-    let config = try existingAgent(), active = try loaded()
-    guard !active || config != nil else { throw Failure("同名后台任务由其他配置注册。") }
+    let config = try existingAgent(), status = try watchJob(config: config)
+    guard status != .foreign else { throw Failure("同名后台任务由其他配置注册。") }
+    let active = status != .unregistered
     do {
         try setPin(target, includingLegacy: includingLegacy)
         if active { try unload() }
@@ -351,12 +390,16 @@ func removeLegacyRelease() throws {
 }
 func main() throws {
     let mode = CommandLine.arguments.dropFirst()
-    guard mode.count == 1, let verb = mode.first, ["install","verify","uninstall","remove"].contains(verb) else {
-        throw Failure("用法：single-dock install | verify | uninstall | remove")
+    guard mode.count == 1, let verb = mode.first, ["health","install","verify","uninstall","remove"].contains(verb) else {
+        throw Failure("用法：single-dock health | install | verify | uninstall | remove")
+    }
+    if verb == "health" {
+        if try watchJob(config: existingAgent()) != .running { exit(EXIT_FAILURE) }
+        return
     }
     guard verb == "remove" || source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 运行此命令。") }
     if verb == "verify" {
-        guard let config = try existingAgent(), try loaded(), try signature(installed) == signature(source) else {
+        guard let config = try existingAgent(), try watchJob(config: config) == .running, try signature(installed) == signature(source) else {
             throw Failure("登录项或后台副本未通过校验。")
         }
         guard let args = try parse(config)["ProgramArguments"] as? [String], args.count == 3, args[0] == watcher.path, NodeRuntime.usable(args[1])

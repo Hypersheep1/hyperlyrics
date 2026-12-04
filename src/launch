@@ -1,11 +1,12 @@
 #!/bin/zsh
-# [INPUT]: LaunchServices 启动此脚本。launchd 提供登录项状态。
-# [OUTPUT]: 单图标模式下打开官方窗口。独立使用时启动字体客户端。
+# [INPUT]: LaunchServices 启动此脚本。single-dock health 提供已识别登录项的运行状态。
+# [OUTPUT]: 监听器正在运行时打开官方窗口。其余情况启动字体客户端。
 # [POS]: 连接 Info.plist 和 Resources/apply-fonts.mjs。模块说明见源码 src/AGENTS.md。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 export PATH="$HOME/Library/Application Support/io.github.hypersheep1.hyperlyrics/runtime/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-if /bin/launchctl print "gui/$UID/io.github.hypersheep1.hyperlyrics.watch" >/dev/null 2>&1; then
+helper="${0:A:h}/single-dock"
+if [[ -x "$helper" ]] && "$helper" health >/dev/null 2>&1; then
   exec /usr/bin/open /Applications/NetEaseMusic.app
 fi
 resources="${0:A:h:h}/Resources"
