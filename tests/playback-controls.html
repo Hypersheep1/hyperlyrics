@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、封面工厂、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。核对宿主接受或静默拒绝音量后的显示，以及随机与循环键单独移除后的恢复。慢挂载时核对最后一次关闭意图与其他侧栏的原宽度。缺失或失败时清除控件封面，忽略迟到的旧高清请求。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。空图集保留原生图标和自定义键的可见标记。
+  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。核对宿主接受或静默拒绝音量后的显示，以及随机与循环键单独移除后的恢复。慢挂载时核对最后一次关闭意图与其他侧栏的原宽度。缺失或失败时清除控件封面，忽略迟到的旧高清请求。验证临时与持续失败下的有限高清重试。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。空图集保留原生图标和自定义键的可见标记。
             「更多」菜单末尾的版本行随更新状态改变标题和可点状态，点按请求立即检查。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -237,6 +237,37 @@ async function verify() {
     finishDecode();
     await settleCover();
     check(!shown(),'P53 迟到的旧高清请求重新写入控件');
+  } finally {window.Image=NativeImage;}
+  const requests=new Map();
+  const coverUrl=label=>clean+'#'+label+'?thumbnail=1y1';
+  async function setCover(label) {
+    image.src=coverUrl(label);
+    await image.decode();
+    if(!image.isConnected) cover.append(image);
+    await settleCover();
+  }
+  const count=label=>requests.get(label)??0;
+  try {
+    window.Image=class {
+      naturalWidth=1024;
+      decode() {
+        const label=this.src.split('#')[1].split('?')[0];
+        requests.set(label,count(label)+1);
+        return label==='temporary' && count(label)===2 ? Promise.resolve() : Promise.reject(Error('模拟高清图失败'));
+      }
+    };
+    await setCover('temporary');
+    check(count('temporary')===1 && shown().includes(coverUrl('temporary')),'P05 首次失败没有保留宿主缩略图');
+    const deadline=performance.now()+1600;
+    while(count('temporary')<2 && performance.now()<deadline) await paint();
+    await settleCover();
+    check(count('temporary')===2 && !shown().includes(coverUrl('temporary')) &&
+      shown().includes('#temporary?thumbnail='),'P05 同尺寸高清图未重试或未升级，尝试 '+count('temporary')+' 次');
+    await setCover('stale');
+    await setCover('persistent');
+    await wait(1850);
+    check(count('stale')===1 && count('persistent')===2 && shown().includes(coverUrl('persistent')),
+      'P05 覆盖旧请求或永久失败时重试上限失效');
   } finally {window.Image=NativeImage;}
   cover.remove();
 

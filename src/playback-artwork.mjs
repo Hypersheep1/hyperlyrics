@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 播放布局提供当前封面，宿主页脚提供曲目标识，播放状态提供暂停与恢复。
- * [OUTPUT]: createPlaybackArtwork 同步控件封面、高清请求和封面动画。缺图或解码失败时清除图片，忽略迟到的旧请求。
+ * [OUTPUT]: createPlaybackArtwork 同步控件封面、高清请求和封面动画。缺图或解码失败时清除图片，忽略迟到的旧请求。当前高清图解码失败后至多重试一次。
  * [POS]: playback.mjs 在布局内创建封面实例。apply-fonts.mjs 序列化此工厂供页面注入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,6 +13,7 @@ export function createPlaybackArtwork(art,layout,page,host) {
   }
   function reset() {
     clearTimeout(state.swap);
+    clearTimeout(state.retry);
     state.turn?.cancel();
     state.swap=state.turn=state.request=state.image=state.imageUrl=state.source=state.track=null;
     art.style.removeProperty('--hl-art-image');
@@ -22,6 +23,7 @@ export function createPlaybackArtwork(art,layout,page,host) {
       state.image=image;
       state.imageUrl=url;
       state.source='url('+JSON.stringify(url)+')';
+      clearTimeout(state.retry);
       state.requestSize=0;
       state.request=null;
     }
@@ -29,15 +31,25 @@ export function createPlaybackArtwork(art,layout,page,host) {
     const size=Math.min(2048,Math.ceil(pixels/128)*128);
     const thumbnail=/([?&]thumbnail=)\d+y\d+(?=&|$)/;
     if(!thumbnail.test(url) || size<=Math.max(state.requestSize,image.naturalWidth)) return;
+    state.requestSize=size;
+    const src=url.replace(thumbnail,(_,prefix)=>prefix+size+'y'+size);
+    requestArtwork(image,url,src,true);
+  }
+  function requestArtwork(image,url,src,mayRetry) {
+    clearTimeout(state.retry);
     const request=new Image();
     state.request=request;
-    state.requestSize=size;
-    request.src=url.replace(thumbnail,(_,prefix)=>prefix+size+'y'+size);
+    request.src=src;
     request.decode().then(()=>{
       if(state.request!==request || !isCurrent(image,url) || request.naturalWidth<image.naturalWidth) return;
       state.source='url('+JSON.stringify(request.src)+')';
       if(!state.swap) art.style.setProperty('--hl-art-image',state.source);
-    }).catch(()=>{ /* 高清图不可用时保留网易云详情页提供的图片。 */ });
+    }).catch(()=>{
+      if(!mayRetry || state.request!==request || !isCurrent(image,url)) return;
+      state.retry=setTimeout(()=>{
+        if(state.request===request && isCurrent(image,url)) requestArtwork(image,url,src,false);
+      },800);
+    });
   }
   function currentCoverScale(art) {
     const transform=getComputedStyle(art).transform;
