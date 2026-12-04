@@ -1,6 +1,6 @@
 /**
- * [INPUT]: src/updater.swift。ditto 与 codesign 生成临时的签名应用和发布包。假传输层按地址返回本地数据。
- * [OUTPUT]: 验证暂存、原子替换、缺模块、校验和不符、标识不符、同版本、HTTP 地址、暂存复验、离线状态与部署锁占用。失败时以非零状态退出。
+ * [INPUT]: src/updater.swift。ditto 与 codesign 生成临时的签名应用和发布包。假传输层按地址返回本地数据。URLProtocol 提供内存响应。
+ * [OUTPUT]: 验证暂存、原子替换、缺模块、校验和不符、标识不符、同版本、HTTP 地址、接收限额、暂存复验、离线状态与部署锁占用。失败时以非零状态退出。
  * [POS]: build.zsh 在编译助手前运行。不联网，只写临时目录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,9 +14,53 @@ func expect(_ condition: Bool, _ message: String) { if !condition { failures.app
 
 struct FakeTransport: ReleaseTransport {
     var files: [String: Data]
-    func fetch(_ url: URL) throws -> Data {
+    func fetch(_ url: URL, limit: Int) throws -> Data {
         guard let data = files[url.absoluteString] else { throw UpdateFailure("404 " + url.absoluteString) }
         return data
+    }
+}
+
+// 在 URLSession 内存响应中提供普通的两个数据块。
+final class MemoryResponse: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let headers = url.path == "/known" ? ["Content-Length": "6"] : [:]
+        let status = url.path == "/status" ? 404 : 200
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("abc".utf8))
+        client?.urlProtocol(self, didLoad: Data("def".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+func testTransportLimits() throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [MemoryResponse.self]
+    let transport = GitHubTransport(version: "1.0.3", configuration: config)
+    for path in ["known", "unknown"] {
+        let url = URL(string: "https://example.invalid/" + path)!
+        expect(try transport.fetch(url, limit: 6) == Data("abcdef".utf8), "23：恰好达到上限的响应不完整（" + path + "）")
+        do {
+            _ = try transport.fetch(url, limit: 5)
+            expect(false, "23：超出小测试阈值的响应未取消（" + path + "）")
+        } catch {
+            let limitKind = path == "known" ? "声明长度" : "累计长度"
+            let message = String(describing: error)
+            expect(message.contains(limitKind) && message.contains("5 字节"),
+                   "23：没有从预期的限额检查取消（" + path + "）：" + message)
+        }
+    }
+    do {
+        _ = try transport.fetch(URL(string: "https://example.invalid/status")!, limit: 6)
+        expect(false, "23：HTTP 404 响应被接受")
+    } catch {
+        expect(String(describing: error).contains("404"), "23：未保留 HTTP 状态错误")
     }
 }
 
@@ -181,6 +225,8 @@ scenario("offline") { installed in
     expect(try updater.apply() == "1.0.4", "25：离线时完整包未替换")
 }
 
+try testTransportLimits()
+
 try? fm.removeItem(at: sandbox)
-if failures.isEmpty { print("updater：版本比较与 13 个场景全部通过") }
+if failures.isEmpty { print("updater：版本比较、接收限额与 13 个更新场景全部通过") }
 else { FileHandle.standardError.write(Data(("updater 失败：\n" + failures.joined(separator: "\n") + "\n").utf8)); exit(1) }

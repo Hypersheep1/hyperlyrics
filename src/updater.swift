@@ -1,7 +1,7 @@
 /**
  * [INPUT]: ReleaseTransport 取回 GitHub 最新发布与资产。CryptoKit、ditto、codesign 校验发布包。部署目录锁与 single-dock 共用。
  * [OUTPUT]: Updater 查询新版，核对必需程序与模块及签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。检查失败时保留有效暂存的就绪状态。
- *           GitHubTransport 只走 HTTPS，重定向也不得降级。
+ *           GitHubTransport 只走 HTTPS，拒绝降级重定向。按接收字节取消超限请求。
  * [POS]: watch-player 的更新层，不含定时与进程状态。只替换后台副本，不改登录项、Node 与 Dock。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,41 +15,76 @@ struct UpdateFailure: Error, CustomStringConvertible {
 
 // ============ 传输 ============
 protocol ReleaseTransport {
-    func fetch(_ url: URL) throws -> Data
+    func fetch(_ url: URL, limit: Int) throws -> Data
 }
 
-final class GitHubTransport: NSObject, ReleaseTransport, URLSessionTaskDelegate {
+final class GitHubTransport: ReleaseTransport {
     private let agent: String
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 300
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+    private let configuration: URLSessionConfiguration
 
     // User-Agent 只带产品名和版本号，不带任何账号或设备信息。
-    init(version: String) { agent = "MeloLyrics/" + version }
+    init(version: String, configuration: URLSessionConfiguration = .ephemeral) {
+        agent = "MeloLyrics/" + version
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 300
+        self.configuration = configuration
+    }
 
-    func fetch(_ url: URL) throws -> Data {
+    func fetch(_ url: URL, limit: Int) throws -> Data {
         guard url.scheme == "https" else { throw UpdateFailure("更新地址必须使用 HTTPS：" + url.absoluteString) }
         var request = URLRequest(url: url)
         request.setValue(agent, forHTTPHeaderField: "User-Agent")
         if url.host == "api.github.com" { request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept") }
-        let done = DispatchSemaphore(value: 0)
-        var result: Result<Data, Error> = .failure(UpdateFailure("请求没有返回。"))
-        session.dataTask(with: request) { data, response, error in
-            defer { done.signal() }
-            if let error { result = .failure(error); return }
-            guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else {
-                result = .failure(UpdateFailure("更新服务器没有返回 HTTPS 响应。")); return
-            }
-            guard http.statusCode == 200, let data else {
-                result = .failure(UpdateFailure("GitHub 返回 \(http.statusCode)：" + url.absoluteString)); return
-            }
-            result = .success(data)
-        }.resume()
+        let receiver = BoundedResponse(limit: limit)
+        let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        session.dataTask(with: request).resume()
+        return try receiver.wait()
+    }
+}
+
+// URLSession 串行调用此委托。接收结果只在完成信号发出后跨线程读取。
+private final class BoundedResponse: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    private let done = DispatchSemaphore(value: 0)
+    private var data = Data()
+    private var failure: Error?
+
+    init(limit: Int) { self.limit = limit }
+
+    func wait() throws -> Data {
         done.wait()
-        return try result.get()
+        if let failure { throw failure }
+        return data
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse, http.url?.scheme == "https" {
+            if http.statusCode != 200 {
+                failure = UpdateFailure("GitHub 返回 \(http.statusCode)：" + (http.url?.absoluteString ?? ""))
+            } else if response.expectedContentLength > Int64(limit) {
+                failure = UpdateFailure("更新响应声明长度超过上限（\(limit) 字节），已取消。")
+            }
+        } else {
+            failure = UpdateFailure("更新服务器没有返回 HTTPS 响应。")
+        }
+        completionHandler(failure == nil ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard failure == nil else { return }
+        guard chunk.count <= limit - data.count else {
+            failure = UpdateFailure("更新响应累计长度超过上限（\(limit) 字节），已取消。")
+            dataTask.cancel()
+            return
+        }
+        data.append(chunk)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if failure == nil { failure = error }
+        done.signal()
     }
 
     // 发布资产会从 github.com 重定向到下载域名。拒绝任何降级到 HTTP 的跳转。
@@ -147,7 +182,7 @@ final class Updater {
     }
 
     func latest() throws -> Release {
-        let data = try transport.fetch(Updater.feed)
+        let data = try transport.fetch(Updater.feed, limit: Updater.archiveLimit)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = json["tag_name"] as? String, tag.range(of: #"^v\d+\.\d+\.\d+$"#, options: .regularExpression) != nil,
               let assets = json["assets"] as? [[String: Any]] else { throw UpdateFailure("GitHub 发布信息格式无效。") }
@@ -166,9 +201,9 @@ final class Updater {
 
     func stage(_ release: Release) throws {
         let name = "MeloLyrics-\(release.version)-macOS-universal.zip"
-        let archive = try transport.fetch(release.archive)
+        let archive = try transport.fetch(release.archive, limit: Updater.archiveLimit)
         guard archive.count <= Updater.archiveLimit else { throw UpdateFailure("发布包超过 64 MB，已丢弃。") }
-        let fields = String(decoding: try transport.fetch(release.checksum), as: UTF8.self).split(whereSeparator: \.isWhitespace)
+        let fields = String(decoding: try transport.fetch(release.checksum, limit: Updater.archiveLimit), as: UTF8.self).split(whereSeparator: \.isWhitespace)
         let hash = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
         guard fields.count == 2, fields[0].lowercased() == hash, fields[1] == name, release.digest == nil || release.digest == hash else {
             throw UpdateFailure("发布包的 SHA-256 与校验文件不一致，已丢弃。")
