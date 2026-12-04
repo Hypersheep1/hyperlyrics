@@ -23,7 +23,12 @@ let home = fixture.appendingPathComponent("home")
 ''' + native[last:]
 first = native.index('    let proc = Process()')
 last = native.index('\n}', first)
-native = native[:first] + '''    precondition(executable == "/bin/launchctl")
+native = native[:first] + '''    if executable == "/usr/bin/codesign" { return (0, "CDHash=fixture") }
+    if executable == "/usr/bin/killall" {
+        if fm.fileExists(atPath: fixture.appendingPathComponent("fail-refresh").path) { throw Failure("模拟 Dock 刷新失败") }
+        return (0, "")
+    }
+    precondition(executable == "/bin/launchctl")
     let action = args[0]
     let trace = fixture.appendingPathComponent("trace")
     let previous = (try? String(contentsOf: trace, encoding: .utf8)) ?? ""
@@ -31,6 +36,9 @@ native = native[:first] + '''    precondition(executable == "/bin/launchctl")
     let record = fixture.appendingPathComponent("job")
     switch action {
     case "print":
+        if args[1].hasSuffix("/" + legacyLabel) {
+            return (113, "Could not find service \\"\\(legacyLabel)\\" in domain for user gui: 501")
+        }
         let status = (try? String(contentsOf: record, encoding: .utf8)) ?? ""
         if status == "starting" {
             try "running".write(to: record, atomically: true, encoding: .utf8)
@@ -61,12 +69,19 @@ native = native[:first] + '''    precondition(executable == "/bin/launchctl")
     default:
         fatalError(action)
     }''' + native[last:]
-for name, body in [('signature', ' return "fixture-signature"'),
-                   ('pins', ' return []'), ('recentTiles', ' return []'),
-                   ('setPin', ''), ('checkPin', ' return nil')]:
-    first = native.index(' {', native.index('func ' + name + '(')) + 2
-    last = native.index('\n}', first)
-    native = native[:first] + body + native[last:]
+native = native.replace('CFPreferencesAppSynchronize(dockDomain)', 'true')
+native = native.replace('CFPreferencesCopyAppValue(', 'fixtureRead(').replace('CFPreferencesSetAppValue(', 'fixtureWrite(')
+native += """
+func fixtureRead(_ key: CFString, _ domain: CFString) -> Any? {
+    let path = fixture.appendingPathComponent((key as String) + ".plist")
+    guard let data = try? Data(contentsOf: path) else { return nil }
+    return try! PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+}
+func fixtureWrite(_ key: CFString, _ list: CFPropertyList, _ domain: CFString) {
+    let path = fixture.appendingPathComponent((key as String) + ".plist")
+    try! PropertyListSerialization.data(fromPropertyList: list, format: .xml, options: 0).write(to: path)
+}
+"""
 main = work / 'main.swift'
 main.write_text(native)
 probe = work / 'probe'
@@ -88,7 +103,7 @@ def check(name, actual, expected):
     if not ok:
         failures.append(name)
 
-def run(status, verb, helper=True, legacy=False):
+def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None):
     root = Path(tempfile.mkdtemp(dir=work))
     home = root / 'home'
     support = home / 'Library/Application Support' / label
@@ -107,6 +122,8 @@ def run(status, verb, helper=True, legacy=False):
     if status:
         write(root / 'job', status)
     env = dict(os.environ, HOME=str(home), WATCH_FIXTURE=str(root), MELOLYRICS_NODE=str(node))
+    if prepare and verb != 'install':
+        prepare(root, home, support, agent, official, release)
     if verb == 'finder':
         text = (src / 'launch').read_text()
         for system, stub in [('/bin/launchctl', 'legacy-print'), ('/usr/bin/open', 'open'), ('/usr/bin/osascript', 'alert')]:
@@ -131,9 +148,12 @@ def run(status, verb, helper=True, legacy=False):
             write(root / 'job', status)
         else:
             (root / 'job').unlink(missing_ok=True)
+        if prepare:
+            prepare(root, home, support, agent, official, release)
     result = subprocess.run([probe, verb], env=env, capture_output=True, text=True, timeout=15)
     trace = (root / 'trace').read_text().splitlines() if (root / 'trace').exists() else []
-    return result.returncode == 0, [action for action in trace if action != 'print']
+    actual = (result.returncode == 0, [action for action in trace if action != 'print'])
+    return inspect(root, home, support, agent, official, result, actual) if inspect else actual
 
 check('I03 停运重装', run('not running', 'install'), (True, ['kickstart']))
 check('I04 停运校验', run('not running', 'verify'), (False, []))
@@ -154,4 +174,27 @@ for state in ['foreign', 'foreign-arguments', 'permission', 'unknown']:
     check(state + ' 重装保护', run(state, 'install'), (False, []))
 for state in ['permission', 'unknown']:
     check(state + ' 卸载保护', run(state, 'remove'), (False, []))
+def player_tile(target, bundle_id):
+    return {'tile-type': 'file-tile',
+            'tile-data': {'bundle-identifier': bundle_id, 'file-data': {'_CFURLString': target.as_uri()}}}
+
+def missing_host(root, home, support, agent, official, release, *, pinned=True):
+    import shutil
+    shutil.rmtree(official)
+    pins = [player_tile(official, 'com.netease.163music')] if pinned else []
+    data = plistlib.dumps(pins + [{'tile-type': 'spacer-tile'}])
+    (root / 'persistent-apps.plist').write_bytes(data)
+    (root / 'original-pins').write_bytes(data)
+
+def removal_result(root, home, support, agent, official, result, actual):
+    return (*actual, agent.exists(), (support / 'MeloLyrics.app').exists(),
+            (root / 'persistent-apps.plist').read_bytes() == (root / 'original-pins').read_bytes())
+
+check('I09/H4 宿主缺失且有固定项', run('running', 'remove', prepare=missing_host, inspect=removal_result),
+      (True, ['bootout'], False, False, True))
+check('I10 宿主缺失且无固定项', run('running', 'remove',
+      prepare=lambda *args: missing_host(*args, pinned=False), inspect=removal_result),
+      (True, ['bootout'], False, False, True))
+check('03 未知任务保留', run('foreign', 'remove', prepare=missing_host, inspect=removal_result),
+      (False, [], True, True, True))
 sys.exit(bool(failures))

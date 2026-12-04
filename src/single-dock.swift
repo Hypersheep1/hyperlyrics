@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -95,11 +95,12 @@ enum WatchJob {
     case unregistered, foreign, starting, stopped, running
 }
 
-func watchJob(config: Data?) throws -> WatchJob {
-    let (status, output) = try run("/bin/launchctl", ["print", job], check: false)
+func watchJob(config: Data?, service: String = job, configPath: URL = agent) throws -> WatchJob {
+    let (status, output) = try run("/bin/launchctl", ["print", service], check: false)
+    let name = service.split(separator: "/").last ?? ""
     let lines = output.split(separator: "\n")
     if status != 0 {
-        if lines.contains(where: { $0.hasPrefix("Could not find service \"\(label)\" in domain ") }) {
+        if lines.contains(where: { $0.hasPrefix("Could not find service \"\(name)\" in domain ") }) {
             return .unregistered
         }
         throw Failure("无法确认登录项注册状态。\n" + output)
@@ -107,7 +108,7 @@ func watchJob(config: Data?) throws -> WatchJob {
     guard let config, let expected = try parse(config)["ProgramArguments"] as? [String] else {
         return .foreign
     }
-    guard lines.contains(Substring("\tpath = " + agent.path)),
+    guard lines.contains(Substring("\tpath = " + configPath.path)),
           let start = lines.firstIndex(of: "\targuments = {") else { return .foreign }
     let arguments = lines.dropFirst(start + 1).prefix { $0.hasPrefix("\t\t") }.map { String($0.dropFirst(2)) }
     guard arguments == expected else { return .foreign }
@@ -321,14 +322,19 @@ func retirePrevious() throws {
         throw Failure("清理目录失败：" + previousLogs.path + " " + String(cString: strerror(errno)))
     }
 }
-func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
-    let list = try pins(), index = try slot(in: list, includingLegacy: includingLegacy)
-    let originalPin = index.flatMap { tileURL(list[$0]) }
+func uninstall(pin target: URL?, includingLegacy: Bool = false) throws {
+    let originalPin: URL?
+    if target != nil {
+        let list = try pins()
+        originalPin = try slot(in: list, includingLegacy: includingLegacy).flatMap { tileURL(list[$0]) }
+    } else {
+        originalPin = nil
+    }
     let config = try existingAgent(), status = try watchJob(config: config)
     guard status != .foreign else { throw Failure("同名后台任务由其他配置注册。") }
     let active = status != .unregistered
     do {
-        try setPin(target, includingLegacy: includingLegacy)
+        if let target { try setPin(target, includingLegacy: includingLegacy) }
         if active { try unload() }
         if config != nil { try fm.removeItem(at: agent) }
     } catch {
@@ -356,7 +362,7 @@ func deployedFiles() throws -> [URL] {
     }
     return files
 }
-func removeLegacyRelease() throws {
+func removeLegacyRelease(pin target: URL?) throws {
     let directory = home.appendingPathComponent("Library/Application Support/" + legacyID)
     let app = directory.appendingPathComponent("网易云音乐（SF Pro）.app")
     let plist = home.appendingPathComponent("Library/LaunchAgents/" + legacyLabel + ".plist")
@@ -365,7 +371,7 @@ func removeLegacyRelease() throws {
     let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
     if descriptor < 0 {
         guard errno == ENOENT, try fileType(plist) == nil,
-              try run("/bin/launchctl", ["print", oldJob], check: false).0 != 0 else { throw ambiguous }
+              try watchJob(config: nil, service: oldJob, configPath: plist) == .unregistered else { throw ambiguous }
         return
     }
     defer { close(descriptor) }
@@ -379,16 +385,14 @@ func removeLegacyRelease() throws {
         print("已保留独立的「网易云音乐（SF Pro）」启动器。")
         return
     }
-    let active = try run("/bin/launchctl", ["print", oldJob], check: false).0 == 0
-    let agentType = try fileType(plist)
-    guard type != nil || active || agentType != nil else { return }
-    guard legacyRelease(app) else { throw ambiguous }
-    _ = try signature(app)
     let config = try existingAgent(at: plist, expectedLabel: legacyLabel, expectedWatchers: [app.appendingPathComponent("Contents/MacOS/watch-player")],
                                    expectedClient: app.appendingPathComponent("Contents/Resources/apply-fonts.mjs"))
-    guard !active || config != nil else { throw ambiguous }
-    try setPin(official, includingLegacy: true)
-    if active { try run("/bin/launchctl", ["bootout", oldJob]) }
+    let status = try watchJob(config: config, service: oldJob, configPath: plist)
+    if type == nil, config == nil, status == .unregistered { return }
+    guard status != .foreign, legacyRelease(app) else { throw ambiguous }
+    _ = try signature(app)
+    if let target { try setPin(target, includingLegacy: true) }
+    if status != .unregistered { try run("/bin/launchctl", ["bootout", oldJob]) }
     if config != nil { try fm.removeItem(at: plist) }
     try fm.removeItem(at: app)
 }
@@ -418,7 +422,15 @@ func main() throws {
     guard fd >= 0 else { throw Failure("无法打开后台副本目录。") }
     defer { close(fd) }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Failure("已有安装或卸载正在运行。") }
-    let target = verb == "uninstall" ? source : official
+    var target: URL? = verb == "uninstall" ? source : official
+    if verb == "remove" {
+        if try fileType(official) == nil {
+            print("未找到官方网易云音乐，保留 Dock 固定项。")
+            target = nil
+        } else if Bundle(url: official)?.bundleIdentifier != officialID {
+            throw Failure("固定项目标不是官方网易云音乐，已保留：" + official.path)
+        }
+    }
     if verb == "install" {
         try install()
     } else {
@@ -427,14 +439,14 @@ func main() throws {
         for file in files { try fm.removeItem(at: file) }
         if verb == "remove" {
             try retirePrevious()
-            try removeLegacyRelease()
+            try removeLegacyRelease(pin: target)
             // rmdir 只清理空目录。保留作为安装锁的顶层目录和专用 Node 运行环境。
             if rmdir(logs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
                 throw Failure("清理目录失败：" + logs.path + " " + String(cString: strerror(errno)))
             }
         }
     }
-    _ = try checkPin(target)
+    if let target { _ = try checkPin(target) }
     print("已完成 \(verb)。")
 }
 do { try main() }
