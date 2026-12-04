@@ -4,6 +4,7 @@
  *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
+ *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -28,6 +29,7 @@ export function installPlayback(css, host = createHostAdapter()) {
   style.textContent = css;
   document.head.append(style);
   const mounts = new Map();
+  const restoringBars = new WeakSet();
   const wideWindow=matchMedia('(min-aspect-ratio:33/25)');
   let preferred;
   try { preferred = localStorage.getItem('hl-playback-layout'); } catch {}
@@ -389,6 +391,12 @@ export function installPlayback(css, host = createHostAdapter()) {
     repeat.onclick=()=>choose(({playCycle:'playOneCycle',playOneCycle:'playOrder'})[current()]||'playCycle');
     let last,lastTips;
     function refresh() {
+      const hidden=store.getState()['page:vinylPage']?.externalBarHidden;
+      if(hidden!==true) restoringBars.delete(store);
+      else if(preferred!=='original' && layout.isConnected && page.contains(layout) && page.dataset.hlPlayer && !restoringBars.has(store)) {
+        restoringBars.add(store);
+        store.dispatch({type:host.updateVinylPage,payload:{externalBarHidden:false}});
+      }
       const snapshot=store.getState(),playing=snapshot.playing;
       syncTranslation(state,snapshot);
       const list=snapshot.playingList||{};
