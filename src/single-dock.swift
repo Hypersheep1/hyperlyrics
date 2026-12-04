@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -157,14 +157,28 @@ func isPlayerTile(_ tile: Plist) -> Bool {
     guard let path = tileURL(tile)?.path else { return false }
     return [official.path, source.path, installed.path, previousInstalled.path].contains(path)
 }
-@discardableResult
-func cleanRecentTiles() throws -> Bool {
+func refreshAfterCleaningRecent(pinChanged: Bool) throws {
     let original = try recentTiles(), kept = original.filter { !isPlayerTile($0) }
-    guard kept.count != original.count else { return false }
+    if kept.count == original.count {
+        if pinChanged { try refreshDock() }
+        return
+    }
     guard (try recentTiles() as NSArray).isEqual(original as NSArray) else { throw Failure("最近项目已变更，请重试。") }
     CFPreferencesSetAppValue(recentKey, kept as CFPropertyList, dockDomain)
-    guard (try recentTiles() as NSArray).isEqual(kept as NSArray) else { throw Failure("写入 Dock 最近项目失败。") }
-    return true
+    do {
+        guard (try recentTiles() as NSArray).isEqual(kept as NSArray) else { throw Failure("写入 Dock 最近项目失败。") }
+        try refreshDock()
+    } catch {
+        var rollback = Rollback()
+        rollback.attempt("恢复 Dock 最近项目") {
+            let current = try recentTiles() as NSArray
+            if current.isEqual(original as NSArray) { return }
+            guard current.isEqual(kept as NSArray) else { throw Failure("最近项目已由其他操作变更，已保留。") }
+            CFPreferencesSetAppValue(recentKey, original as CFPropertyList, dockDomain)
+            guard (try recentTiles() as NSArray).isEqual(original as NSArray) else { throw Failure("写回 Dock 最近项目失败。") }
+        }
+        throw rollback.result(error)
+    }
 }
 func refreshDock() throws { try run("/usr/bin/killall", ["-TERM", "-u", NSUserName(), "Dock"]) }
 func slot(in tiles: [Plist], includingLegacy: Bool = false) throws -> Int? {
@@ -203,7 +217,7 @@ func setPin(_ target: URL, removeRecentDuplicates: Bool = false, includingLegacy
     let before = list
     guard let index = try slot(in: list, includingLegacy: includingLegacy) else { return }
     if (try? checkPin(target, includingLegacy: includingLegacy)) == index {
-        if removeRecentDuplicates, try cleanRecentTiles() { try refreshDock() }
+        if removeRecentDuplicates { try refreshAfterCleaningRecent(pinChanged: false) }
         return
     }
     var data = dataOf(list[index])
@@ -220,8 +234,8 @@ func setPin(_ target: URL, removeRecentDuplicates: Bool = false, includingLegacy
     let now = try pins()
     guard now.count == before.count, before.indices.allSatisfy({ $0 == index || (now[$0] as NSDictionary).isEqual(before[$0] as NSDictionary) })
     else { throw Failure("Dock 的其他固定项目已变更。") }
-    if removeRecentDuplicates { try cleanRecentTiles() }
-    try refreshDock()
+    if removeRecentDuplicates { try refreshAfterCleaningRecent(pinChanged: true) }
+    else { try refreshDock() }
 }
 
 func signature(_ app: URL) throws -> String {

@@ -17,7 +17,7 @@ native = (src / 'single-dock.swift').read_text()
 first = native.index('let official =')
 last = native.index('let support =', first)
 native = native[:first] + '''let fixture = URL(fileURLWithPath: ProcessInfo.processInfo.environment["WATCH_FIXTURE"]!)
-let official = fixture.appendingPathComponent("NetEaseMusic.app")
+let official = fixture.appendingPathComponent("NetEaseMusic.app").resolvingSymlinksInPath()
 let source = fixture.appendingPathComponent("Release.app")
 let home = fixture.appendingPathComponent("home")
 ''' + native[last:]
@@ -25,6 +25,11 @@ first = native.index('    let proc = Process()')
 last = native.index('\n}', first)
 native = native[:first] + '''    if executable == "/usr/bin/codesign" { return (0, "CDHash=fixture") }
     if executable == "/usr/bin/killall" {
+        if fm.fileExists(atPath: fixture.appendingPathComponent("edit-recent").path) {
+            let recent = fixture.appendingPathComponent("recent-apps.plist")
+            try fm.removeItem(at: recent)
+            try fm.copyItem(at: fixture.appendingPathComponent("edited-recent"), to: recent)
+        }
         if fm.fileExists(atPath: fixture.appendingPathComponent("fail-refresh").path) { throw Failure("模拟 Dock 刷新失败") }
         return (0, "")
     }
@@ -244,4 +249,30 @@ def bad_client(root, home, support, agent, official, release, *, case):
 for case in ['wrong', 'missing', 'unreadable']:
     check('I05 校验客户端 ' + case, run('running', 'verify',
           prepare=lambda *paths: bad_client(*paths, case=case)), (False, []))
+def seed_recent(root, home, support, agent, official, release, *, pinned=True, refresh_failure=False, concurrent=False):
+    if pinned:
+        (root / 'persistent-apps.plist').write_bytes(plistlib.dumps([player_tile(official, 'com.netease.163music')]))
+    recent = [
+        player_tile(release, label), {'tile-type': 'third-party'},
+        player_tile(official, 'com.netease.163music'), player_tile(official, 'com.netease.163music'),
+    ]
+    (root / 'recent-apps.plist').write_bytes(plistlib.dumps(recent))
+    if refresh_failure:
+        write(root / 'fail-refresh', '')
+    if concurrent:
+        write(root / 'edit-recent', '')
+        (root / 'edited-recent').write_bytes(plistlib.dumps([{'tile-type': 'concurrent'}]))
+
+def recent_result(root, home, support, agent, official, result, actual):
+    tiles = plistlib.loads((root / 'recent-apps.plist').read_bytes())
+    return (actual[0], [tile.get('tile-data', {}).get('bundle-identifier', tile['tile-type']) for tile in tiles],
+            '模拟 Dock 刷新失败' in result.stderr, '回滚未完成' in result.stderr)
+
+for concurrent, expected in [(False, [label, 'third-party', 'com.netease.163music', 'com.netease.163music']),
+                             (True, ['concurrent'])]:
+    check('I11 最近项回滚 ' + str(concurrent), run('running', 'install',
+          prepare=lambda *paths: seed_recent(*paths, refresh_failure=True, concurrent=concurrent),
+          inspect=recent_result), (False, expected, True, concurrent))
+check('I12 最近项成功清理', run('running', 'install', prepare=seed_recent, inspect=recent_result),
+      (True, ['third-party'], False, False))
 sys.exit(bool(failures))
