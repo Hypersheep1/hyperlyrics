@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。lyric-motion.mjs 提供含样式的歌词安装源码。render-symbols 从系统生成控件图标。
- *           核对两种已知目录拼写与包标识。官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
+ *           核对两种已知目录拼写与包标识。跳过缺少 bundleURL 的进程记录。官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 还原路径，findOfficialPaths 核对候选包身份。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           每秒检查 CSSOM 内的字体声明。
@@ -63,7 +63,9 @@ async function officialPID(quitPID = 0, includeLaunch = false) {
     let pid = 0, launched;
     for (let i = 0; i < running.count; i++) {
       const entry = running.objectAtIndex(i);
-      if (ObjC.unwrap(entry.bundleURL.URLByResolvingSymlinksInPath.path) !== ${JSON.stringify(app)}) continue;
+      const url = entry.bundleURL;
+      if (!url || url.isNil()) continue;
+      if (ObjC.unwrap(url.URLByResolvingSymlinksInPath.path) !== ${JSON.stringify(app)}) continue;
       pid = Number(entry.processIdentifier);
       if (${includeLaunch}) launched = Number(entry.launchDate.timeIntervalSince1970);
       if (pid === ${quitPID} && !entry.terminate) pid = -pid;

@@ -6,9 +6,10 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { findOfficialPaths, officialPaths } from '../src/apply-fonts.mjs';
 
 test('官方目录与主程序按磁盘上的大小写还原', t => {
@@ -43,4 +44,31 @@ test('独立启动只选标识匹配的官方候选', t => {
   assert.equal(findOfficialPaths(root), undefined);
   writeID('com.netease.163music');
   assert.deepEqual(findOfficialPaths(root), officialPaths(official));
+});
+
+test('H8 安装和独立接管枚举越过空 bundleURL，只操作匹配路径', async () => {
+  const install = readFileSync(new URL('../Install.command', import.meta.url), 'utf8');
+  const script = install.split("<<'JXA'\n")[1].split('\nJXA')[0];
+  const source = readFileSync(new URL('../src/apply-fonts.mjs', import.meta.url), 'utf8');
+  const officialPID = source.slice(source.indexOf('async function officialPID'), source.indexOf('async function playerArguments'));
+  const terminated = [];
+  const path = '/fixture/NetEaseMusic.app';
+  const records = [
+    { bundleURL: null },
+    { bundleURL: { isNil: () => true } },
+    { bundleURL: { isNil: () => false, URLByResolvingSymlinksInPath: { path: '/fixture/foreign.app' } },
+      get terminate() { throw new Error('误触其他路径'); } },
+    { bundleURL: { isNil: () => false, URLByResolvingSymlinksInPath: { path } },
+      processIdentifier: 123, isTerminated: true, get terminate() { terminated.push(123); return true; } },
+  ];
+  const running = { count: records.length, objectAtIndex: i => records[i] };
+  const context = { ObjC: { import() {}, unwrap: value => value }, args: [path],
+    $: { NSRunningApplication: { runningApplicationsWithBundleIdentifier: () => running } } };
+  runInNewContext(script + ';run(args)', context);
+  const result = await runInNewContext(officialPID + ';officialPID(123)', {
+    app: path, bundleId: 'com.netease.163music',
+    run: async (executable, args) => ({ stdout: String(runInNewContext(args[3], context)) }),
+  });
+  assert.equal(result, 123);
+  assert.deepEqual(terminated, [123, 123]);
 });

@@ -2,7 +2,7 @@
 # [INPUT]: 同目录的签名应用或构建源码、官方网易云和当前用户的运行环境。
 # [OUTPUT]: 解除同包应用与卸载命令的下载隔离，安装并校验 MeloLyrics 登录项，退出并重新打开网易云音乐。原名 HyperLyrics 的部署由 single-dock 迁移。
 #           找不到 Node 22 时才下载专用运行环境。专用运行环境卸载后仍保留，重新部署直接复用。
-#           按磁盘上的大小写识别官方网易云，兼容 App Store 新装的 NeteaseMusic.app。
+#           按磁盘上的大小写识别官方网易云。重开时跳过缺少应用路径的进程记录。
 # [POS]: 从 Finder 部署发布包。用户只需放行本命令一次。single-dock 负责安装事务与 Dock。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -eu
@@ -69,7 +69,9 @@ function run(argv) {
   const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.netease.163music');
   for (let i = 0; i < apps.count; i++) {
     const app = apps.objectAtIndex(i);
-    if (ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path) !== official) continue;
+    const url = app.bundleURL;
+    if (!url || url.isNil()) continue;
+    if (ObjC.unwrap(url.URLByResolvingSymlinksInPath.path) !== official) continue;
     if (!app.terminate) throw Error('网易云拒绝退出。请退出后再打开网易云。');
     for (let n = 0; n < 100 && !app.isTerminated; n++) delay(.1);
     if (!app.isTerminated) throw Error('已完成安装。网易云仍在退出，退出后重新打开即可。');
