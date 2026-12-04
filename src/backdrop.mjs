@@ -1,6 +1,6 @@
 /**
  * [INPUT]: host.mjs 提供封面选择器及缩放停稳时长。播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。每拍全屏同相轻微起伏，只移动色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。取色或 GPU 失效时显示原生背景，恢复后重绘。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。每拍全屏同相轻微起伏，只移动色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。封面缺失、解码或取色失败、GPU 失效时显示原生背景，恢复后重绘。
  * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放节拍订阅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -226,9 +226,15 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
       if (canvas.height !== height) canvas.height = height;
     }
     function update() {
-      if (!canDraw() || resizeTimer) { listen(false); return; }
       const image = layout.querySelector(coverSelector);
-      const nextUrl = image?.complete && image.naturalWidth ? image.currentSrc || image.src : null;
+      if (!image || (!image.getAttribute('src')?.trim() && !image.srcset.trim()) ||
+          (image.complete && !image.naturalWidth)) {
+        url = undefined;
+        if (painted) nativeBackground();
+        return;
+      }
+      if (!canDraw() || resizeTimer) { listen(false); return; }
+      const nextUrl = image.complete ? image.currentSrc || image.src : null;
       if (nextUrl && nextUrl !== url) {
         url = nextUrl;
         const pixels = sampleCover(image);
@@ -284,13 +290,29 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
   }
   const observer = new MutationObserver(records => {
     if (records.some(r=>r.attributeName==='data-hl-scene')) refresh();
-    if (records.some(r => r.type==='attributes' || [...r.addedNodes,...r.removedNodes].some(n =>
-      n.nodeType===1 && (n.matches(selector) || n.querySelector(selector))))) scan();
+    const changedCovers = new Set();
+    let layoutChanged = false;
+    for (const record of records) {
+      if (record.type==='attributes') {
+        if (record.attributeName==='data-hl-layout') layoutChanged = true;
+        else if (record.target.matches(coverSelector)) changedCovers.add(record.target.closest(selector));
+        continue;
+      }
+      for (const node of [...record.addedNodes,...record.removedNodes]) {
+        if (node.nodeType!==1) continue;
+        if (node.matches(selector) || node.querySelector(selector)) layoutChanged = true;
+        if (node.matches('img') || node.querySelector('img')) changedCovers.add(record.target.closest(selector));
+      }
+    }
+    if (layoutChanged) scan();
+    for (const layout of changedCovers) views.get(layout)?.update();
   });
-  observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-hl-layout','data-hl-scene']});
-  document.addEventListener('load',event => {
+  observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-hl-layout','data-hl-scene','src','srcset']});
+  function coverChanged(event) {
     if (event.target.matches?.(coverSelector)) views.get(event.target.closest(selector))?.update();
-  },true);
+  }
+  document.addEventListener('load',coverChanged,true);
+  document.addEventListener('error',coverChanged,true);
   function refresh() { for (const view of views.values()) view.update(); }
   document.addEventListener('visibilitychange',refresh);
   reduced.addEventListener('change',refresh);

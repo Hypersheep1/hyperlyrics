@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 给歌词渲染器传入真实填色工厂，给背景渲染器传入假节拍工厂。色场使用真实 WebGL。
-  [OUTPUT]: 核对缩放、画帧频率、节拍起伏和明度。验证丢失 GPU 上下文与取色失败后的恢复。未处理的页面异常或 Promise 拒绝使测试失败。
+  [OUTPUT]: 核对缩放、画帧频率、节拍起伏和明度。验证解码、缺图、取色失败及 GPU 丢失后的回退与恢复。正常换图保留淡变。未处理的页面异常或 Promise 拒绝使测试失败。
   [POS]: 真实 ResizeObserver 交付每次尺寸变化。可控时钟区分连续拖动和 110 毫秒停稳。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -243,6 +243,34 @@ async function run() {
   image.src=clean;
   await image.decode();
   await until(()=>!canvas.hidden && page.hasAttribute('data-hl-painted'),'下一张可读封面未恢复');
+  const hasBackdrop=()=>!canvas.hidden && page.hasAttribute('data-hl-painted');
+  const settleCover=async()=>{await paint();await paint();};
+  async function cover(url) {
+    image.src=url;
+    try {await image.decode();} catch {}
+    await settleCover();
+  }
+  const label=image.parentNode;
+  await cover('data:image/png;base64,invalid');
+  const failedCleared=canvas.hidden && !page.hasAttribute('data-hl-painted') && !readings.listening;
+  await cover(clean);
+  check(hasBackdrop(),'坏图之后未恢复背景');
+  image.remove();
+  await settleCover();
+  const missingCleared=canvas.hidden && !page.hasAttribute('data-hl-painted') && !readings.listening;
+  image.dispatchEvent(new Event('load'));
+  await settleCover();
+  const staleIgnored=!hasBackdrop();
+  label.append(image);
+  await settleCover();
+  check(hasBackdrop(),'已加载的封面重新挂载后未恢复背景');
+  check(failedCleared && missingCleared && staleIgnored,
+    'L39/L40: 坏图清除='+failedCleared+' 缺图清除='+missingCleared+' 忽略迟到旧图='+staleIgnored);
+  await cover(colored.toDataURL());
+  const activeProgram=gl.getParameter(gl.CURRENT_PROGRAM);
+  const mixing=()=>gl.getUniform(activeProgram,gl.getUniformLocation(activeProgram,'mixing'));
+  check(hasBackdrop() && (reduced ? mixing()===1 : mixing()>0 && mixing()<1),'正常换图没有保持色场过渡');
+  await until(()=>mixing()===1,'色场淡变未结束');
   const originalDraw=gl.drawArrays.bind(gl);
   let draws=0;
   gl.drawArrays=(...args)=>{draws++;originalDraw(...args);};
