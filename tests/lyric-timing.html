@@ -1,0 +1,102 @@
+<!doctype html>
+<!--
+  [INPUT]: 序列化正式歌词渲染器，注入原生歌词列表、合成 YRC 和播放器时钟。
+  [OUTPUT]: 核对重复句的逐词归属、实际定位指令与时间索引。
+  [POS]: 每个用例使用独立文档。逐项记录实测值，保留同批对照结果。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>歌词时间回归</title>
+<pre id="result">正在检查歌词时间…</pre>
+<script type="module">
+import { createHostAdapter } from '../src/host.mjs';
+import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { createWordEmphasis } from '../src/word-emphasis.mjs';
+
+const results=[];
+async function test(id, expected, run) {
+  try {
+    const actual=await run();
+    results.push({id,expected,actual,passed:JSON.stringify(expected)===JSON.stringify(actual)});
+  } catch(error) {
+    results.push({id,expected,error:error.message,passed:false});
+  }
+}
+
+async function fixture({lines, yrc=[], at=5, step='any', precise=true}, verify) {
+  const frame=document.createElement('iframe');
+  frame.width=460;
+  frame.height=500;
+  document.body.append(frame);
+  try {
+    const win=frame.contentWindow, doc=win.document;
+    doc.body.innerHTML=`<style>
+      .area {height:450px}
+      [data-hl-layout] .hl-stage {inset:0;--hl-size:22px}
+    </style><main class="VinylPageContainer_test">
+      <div data-hl-layout="portrait"><div class="area lyric-mode"><ul class="lyric"></ul></div></div>
+      <div class="page-footer"><div class="slider-vinyl"><input type="range" max="1000" step="${step}" value="${at}"></div></div>
+    </main>`;
+    const list=doc.querySelector('ul'), slider=doc.querySelector('input');
+    const playing={resourceTrackId:'123',playingState:1}, seeks=[];
+    const store={getState:()=>({playing}),dispatch(action){
+      if(action.type==='playing/setPlayingPosition') seeks.push(action.payload.duration);
+    }};
+    let send;
+    const stream={source:{},subscribe(fn){send=fn;return {unsubscribe(){send=undefined;}};}};
+    list.__reactFiberTest={memoizedProps:{store,lyricLines:[]},
+      memoizedState:{memoizedState:{deps:precise?[stream]:[]}}};
+    for(const [time,text] of lines) {
+      const line=doc.createElement('li'), paragraph=doc.createElement('p');
+      line.className='line';
+      line.dataset.time=time;
+      paragraph.textContent=text;
+      line.append(paragraph);
+      list.append(line);
+    }
+    const response=async()=>({json:async()=>({yrc:{lyric:yrc.map(([ms,text])=>`[${ms},500](${ms},500,0)${text}`).join('\n')}})});
+    win.Function('location','fetch','host','('+installLyricMotion+')('+createWordEmphasis+',host)')(
+      {protocol:'orpheus:'},response,createHostAdapter());
+    const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
+    async function update() {
+      const end=win.performance.now()+75;
+      do {await paint();} while(win.performance.now()<end);
+    }
+    const active=()=>doc.querySelector('.hl-line[aria-current="true"]');
+    const read=()=>active()?.dataset.time;
+    const sample=seconds=>send({current:seconds});
+    const click=time=>doc.querySelector(`.hl-line[data-time="${time}"]`).click();
+    await update();
+    if(precise) sample(at);
+    await update();
+    return await verify({win,doc,list,slider,playing,seeks,active,read,sample,click,update});
+  } finally {
+    frame.remove();
+  }
+}
+
+const repeated={lines:[[5,'回声'],[20,'回声']],yrc:[[5000,'回声']]};
+await test('L26','5',()=>fixture(repeated,({read})=>read()));
+await test('L27',20,()=>fixture(repeated,async ({click,seeks,active,update})=>{
+  click(20);
+  await update();
+  if(seeks[0]===20 && active()?.querySelector('.hl-words')) return '无 YRC 行获得逐词填色';
+  return seeks[0];
+}));
+await test('L28','20',()=>fixture({...repeated,at:20,yrc:[...repeated.yrc,[20000,'回声']]},({read})=>read()));
+await test('L28 偏移及相邻重复句',[5.3,6.3],()=>fixture({
+  lines:[[5,'回声'],[6,'回声']],yrc:[[5300,'回声'],[6300,'回声']],at:6.3
+},({click,seeks})=>{click(5);click(6);return seeks;}));
+await test('L28 稀疏相邻句优先给较近的一行',[5,6.1],()=>fixture({
+  lines:[[5,'回声'],[6,'回声']],yrc:[[6100,'回声']]
+},({click,seeks})=>{click(5);click(6);return seeks;}));
+await test('L28 容差边界',[7,20],()=>fixture({
+  lines:[[5,'初'],[20,'末']],yrc:[[7000,'初'],[22001,'末']],at:7
+},({click,seeks})=>{click(5);click(20);return seeks;}));
+await test('L29','12',()=>fixture({lines:[[20,'末'],[5,'初'],[12,'中']],at:14},({read})=>read()));
+
+const result=document.querySelector('#result');
+result.textContent=JSON.stringify(results);
+result.dataset.status=results.every(test=>test.passed)?'passed':'failed';
+</script>

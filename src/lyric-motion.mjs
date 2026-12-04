@@ -1,7 +1,7 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
  * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
- * [POS]: 播放页按帧绘制，离开后每半秒探测一次。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
+ * [POS]: 播放页按帧绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -93,13 +93,6 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   let creditText=new Set(), timedLines=new Map();
   let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, bridging = false;
   let row, overlay, paintWords, lastCheck = -Infinity, pendingSeek;
-  function timedLine(key,at) {
-    let nearest;
-    for(const line of timedLines.get(key)??[]) {
-      if(!nearest || Math.abs(line.start-at)<Math.abs(nearest.start-at)) nearest=line;
-    }
-    return nearest;
-  }
   function clearWords() {
     const paragraph=overlay?.parentElement;
     if(paragraph) {
@@ -164,14 +157,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     }
     if(!store?.dispatch) store=host.storeOf(footer) || store;
   }
-  function attachWords(active) {
-    const paragraph=active?.querySelector('p');
-    if (!paragraph || !timedLines.size || !createWordEmphasis) return;
+  function attachWords(paragraph,line) {
     const text=paragraph.textContent;
-    const key=normalize(text);
-    const time=Number(active.dataset.time)*1000;
-    const line=timedLine(key,time);
-    if (!line) return;
     let pos=0;
     const layer=document.createElement('span');
     layer.className='hl-words';
@@ -203,7 +190,9 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     if(active===row && (!overlay || overlay.isConnected)) return;
     clearWords();
     row=active;
-    if(active?.firstElementChild && createWordEmphasis) paintWords=attachWords(active) || createWordEmphasis(active.firstElementChild,[],Number(active.dataset.time)*1000);
+    const paragraph=active?.button.firstElementChild;
+    if(paragraph && createWordEmphasis)
+      paintWords=(active.match && attachWords(paragraph,active.match)) || createWordEmphasis(paragraph,[],active.time);
   }
   let stage, strip, returning, sourceList, entries=[], timeline=[], index=-2, width=0, height=0, dirty=true, observer, manualUntil=0, offset=0, anchor=0;
   let visible=new Set(), geometryDirty=false, resizeObserver, resizeTimer, pendingSize, wrapWidth=0,wrapHeight=0,wrapMode;
@@ -384,7 +373,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       seekFrom=new Map(Array.from(visible,entry=>[entry,entry.button.getBoundingClientRect().top-top]));
     }
     cancelReturn(true);
-    setActiveRow(button);
+    setActiveRow(entry);
     show(next,{seekFrom,startTime});
     lastCheck=-Infinity;
   }
@@ -493,7 +482,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       while(first<end && isCredit(rows[first])) first++;
       while(end>first && isCredit(rows[end-1])) end--;
       const previous=entries;
-      timeline=[];
+      const byText=new Map(), matches=new Map();
       entries=rows.slice(first,end).map((native,i)=>{
         const text=Array.from(native.querySelectorAll('p'),para=>para.textContent);
         const stamp=native.dataset.time;
@@ -514,12 +503,28 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
           entry={button,text};
         }
         const key=normalize(text[0]||'');
-        const nativeTime=Number(stamp)*1000;
-        const match=timedLine(key,nativeTime);
-        entry.time=match?.start??nativeTime;
-        if(Number.isFinite(entry.time)) timeline.push(i);
+        entry.nativeTime=Number(stamp)*1000;
         entry.native=native;
+        if(timedLines.has(key) && Number.isFinite(entry.nativeTime)) {
+          if(!byText.has(key)) byText.set(key,[]);
+          byText.get(key).push(entry);
+        }
         return entry;
+      });
+      // 每条逐词记录只归属同文最近的一行。缺失的副歌保留原生时标。
+      for(const [key, candidates] of byText) for(const line of timedLines.get(key)) {
+        const distance=entry=>Math.abs(entry.nativeTime-line.start);
+        const nearest=candidates.reduce((a,b)=>distance(b)<distance(a)?b:a);
+        if(distance(nearest)<=2000 && distance(nearest)<Math.abs(nearest.nativeTime-(matches.get(nearest)?.start??Infinity)))
+          matches.set(nearest,line);
+      }
+      timeline=[];
+      entries.forEach((entry,i)=>{
+        const match=matches.get(entry);
+        if(entry===row && entry.match!==match) row=null;
+        entry.match=match;
+        entry.time=match?.start??entry.nativeTime;
+        if(Number.isFinite(entry.time)) timeline.push(i);
       });
       timeline.sort((a,b)=>entries[a].time-entries[b].time);
       if(previous.length!==entries.length || entries.some((entry,i)=>entry!==previous[i])) {
@@ -543,7 +548,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     if((resume || geometryDirty || next!==index) && stage.clientHeight) {
       if(resume) followCurrent(next,now); else show(next);
     }
-    return entries[next]?.button;
+    return entries[next];
   }
   function settleSize() {
     clearTimeout(resizeTimer);
