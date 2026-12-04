@@ -1,6 +1,6 @@
 /**
  * [INPUT]: live-smoke.mjs 的巡检入口和隔离的页面读数。
- * [OUTPUT]: 验证逐格状态汇总与失败优先级。
+ * [OUTPUT]: 验证逐格状态汇总、失败优先级及会话异常历史。
  * [POS]: 只运行 Node，不连接浏览器或网易云。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -41,3 +41,30 @@ test('格失败、页面错误、恢复失败和中断优先于覆盖状态', ()
   assert.equal(smokeStatus({ cases: [skipped], differences: ['window'] }), 'failed');
   assert.equal(smokeStatus({ cases: [skipped] }, true), 'failed');
 });
+
+for (const fresh of [false, true]) {
+  test(fresh ? '正常格计入巡检期间的新异常' : '会话补发与时间不明的异常只进历史', async () => {
+    const state = { page: true, styles: {}, failures: [], clip: [], focus: true, documentHidden: false };
+    const errors = [];
+    let reads = 0;
+    const report = await inspect({
+      command: async method => {
+        if (method === 'Runtime.enable') {
+          errors.push({ message: '历史异常', timestamp: Date.now() - 10000 }, { message: '时间不明' });
+          return;
+        }
+        if (method === 'Log.enable') return;
+        throw new Error('隔离会话不支持窗口或性能域');
+      },
+      page: async () => {
+        if (++reads === 3 && fresh) errors.push({ message: '新异常', timestamp: Date.now() });
+        return state;
+      },
+      errors,
+    });
+    assert.equal(report.cases[0].status, fresh ? 'failed' : 'passed');
+    assert.deepEqual(report.cases[0].pageErrors, fresh ? ['新异常'] : []);
+    assert.deepEqual(report.sessionHistory?.map(entry => entry.message), ['历史异常', '时间不明']);
+    assert.equal(report.status, fresh ? 'failed' : 'partial');
+  });
+}

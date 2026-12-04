@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 已运行的官方网易云回环调试端口。host.mjs 提供 DOM 与 React 状态入口。
- * [OUTPUT]: JSON 记录覆盖状态、逐格断言、独立的页内 JS、CSS 与磁盘版本，以及窗口与视口读数。
+ * [OUTPUT]: JSON 记录逐格断言、绘制轨道、输入命中与遮挡结构、会话异常历史和版本。
  * [POS]: 独占巡检入口。仅在前台页发起操作。异常后核对原生窗口与页面初态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -84,12 +84,13 @@ export async function openPage(port, fixtureUrl = null) {
     const message = JSON.parse(event.data);
     pending.get(message.id)?.(message);
     if (message.method === 'Runtime.exceptionThrown') {
-      errors.push(message.params.exceptionDetails.text +
-        ' ' + (message.params.exceptionDetails.exception?.className ?? ''));
+      const { exceptionDetails, timestamp } = message.params;
+      errors.push({ message: exceptionDetails.text + ' ' + (exceptionDetails.exception?.className ?? ''), timestamp });
     }
     if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error' &&
         ['javascript', 'rendering'].includes(message.params.entry.source)) {
-      errors.push(message.params.entry.source + ' 日志错误');
+      const { source, timestamp } = message.params.entry;
+      errors.push({ message: source + ' 日志错误', timestamp });
     }
   });
   function command(method, params = {}, timeout = 2500) {
@@ -152,19 +153,36 @@ function pageOperation(protocol, action, value, restoring, host) {
   };
   const buttons = { lyrics: find('.hl-view-lyrics'), queue: find('.hl-view-queue') };
 
-  function bounds(node) {
+  function bounds(node, { transparentInput = false, blockers = false } = {}) {
     if (!node) return null;
     const rect = node.getBoundingClientRect();
     const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
     const right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
-    let visible = right > left && bottom > top;
-    for (let el = node; el && visible; el = el.parentElement) {
+    let exposed = right > left && bottom > top;
+    const opacity = transparentInput ? getComputedStyle(node).opacity : null;
+    for (let el = node; el && exposed; el = el.parentElement) {
       const css = getComputedStyle(el);
-      visible = css.display !== 'none' && css.visibility === 'visible' && Number(css.opacity) > .01;
+      exposed = css.display !== 'none' && css.visibility === 'visible' &&
+        ((transparentInput && el === node) || Number(css.opacity) > .01);
     }
-    const points = visible ? [[.5, .5], [.1, .5], [.9, .5], [.5, .1], [.5, .9]] : [];
-    const hit = points.some(([x, y]) => node.contains(document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y)));
-    return { visible, hit, rect: [rect.x, rect.y, rect.width, rect.height].map(n => Math.round(n)) };
+    const points = exposed ? [[.5, .5], [.1, .5], [.9, .5], [.5, .1], [.5, .9]] : [];
+    const topElements = new Set();
+    const hit = points.some(([x, y]) => {
+      const element = document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y);
+      if (blockers && element) topElements.add(element);
+      return node.contains(element);
+    });
+    const result = { visible: exposed && (!transparentInput || Number(opacity) > .01), hit,
+      rect: [rect.x, rect.y, rect.width, rect.height].map(n => Math.round(n)) };
+    if (transparentInput) result.opacity = opacity;
+    if (blockers && !hit && exposed) {
+      result.blockers = [...topElements].map(element => ({
+        tag: element.localName,
+        classes: [...element.classList].filter(name => /^[a-zA-Z_-][a-zA-Z0-9_-]{0,63}$/.test(name)).slice(0, 6),
+        pointerEvents: getComputedStyle(element).pointerEvents,
+      }));
+    }
+    return result;
   }
   function click(node) {
     // 操作自身使页面隐藏时，仍可在焦点未转移的页面执行反向操作。
@@ -255,7 +273,15 @@ function pageOperation(protocol, action, value, restoring, host) {
     .map(name => [name, window.__hlJsVersions?.[name] ?? null]));
   const cssVersions = Object.fromEntries(Object.entries(styleIds)
     .map(([name, id]) => [name, document.getElementById(id)?.dataset.hlCssVersion ?? null]));
-  const control = node => ({ ...bounds(node), enabled: Boolean(node && !node.matches(':disabled,[aria-disabled="true"]')) });
+  const control = (node, options) => ({ ...bounds(node, { blockers: true, ...options }),
+    enabled: Boolean(node && !node.matches(':disabled,[aria-disabled="true"]')) });
+  const rail = footer?.querySelector(host.rail);
+  const track = rail?.querySelector('.track');
+  const trackBounds = bounds(track);
+  const trackCss = track && getComputedStyle(track);
+  // 原生输入只接收事件。合成轨道的底色即使在进度为零时仍应绘制。
+  const painted = Boolean(trackCss && (trackCss.backgroundImage !== 'none' ||
+    !/^(?:transparent|rgba\(.*?,\s*0(?:\.0+)?\))$/.test(trackCss.backgroundColor)));
   return {
     page: Boolean(page), styled: Boolean(page?.dataset.hlPlayer), expanded: collapsed === null ?
       Boolean(page?.hasAttribute('data-hl-covered') || (bounds(footer)?.visible && !footer?.hasAttribute('data-hl-offstage'))) : !collapsed,
@@ -269,7 +295,7 @@ function pageOperation(protocol, action, value, restoring, host) {
     queueReady: Boolean(queueButton && !queueButton.matches(':disabled,[aria-disabled="true"]')),
     queuePending: document.body.hasAttribute('data-hl-queue-pending'),
     viewReady: Object.values(buttons).every(node => bounds(node)?.hit),
-    art: bounds(find('.hl-artwork')), footer: bounds(footer), footerHovered: Boolean(footer?.matches(':hover')),
+    art: bounds(find('.hl-artwork')), footer: bounds(footer, { blockers: true }), footerHovered: Boolean(footer?.matches(':hover')),
     viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, domFullscreen: Boolean(document.fullscreenElement),
     reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
     focus: document.hasFocus(), documentHidden: document.hidden,
@@ -282,7 +308,10 @@ function pageOperation(protocol, action, value, restoring, host) {
     })),
     failures: Array.isArray(window.__hlFailures) ? window.__hlFailures.slice(0, 30) : null,
     play: control(footer?.querySelector('.middle .play-btn')),
-    progress: control(footer?.querySelector(host.rail + ' input[type="range"]')),
+    progress: {
+      track: { ...trackBounds, painted, visible: Boolean(trackBounds?.visible && painted) },
+      input: control(rail?.querySelector('input[type="range"]'), { transparentInput: true }),
+    },
     volume: control(footer?.querySelector('.hl-volume input[type="range"]')),
     tabs: bounds(tabs), tabsExpected: Boolean(page?.hasAttribute('data-hl-covered') &&
       page.dataset.hlView === 'lyrics' && page.dataset.hlScene !== 'comment' &&
@@ -301,10 +330,13 @@ function assertions(state, errors, expectControls) {
   for (const [name, enabled] of Object.entries(state.styles)) check(name, enabled);
   check('注入失败', state.failures?.length === 0, state.failures);
   check('页面错误', errors.length === 0, errors);
-  for (const [name, control] of Object.entries({ play: state.play, progress: state.progress, volume: state.volume })) {
+  for (const [name, control] of Object.entries({ play: state.play, volume: state.volume })) {
     check(name, expectControls ? Boolean(control.visible && control.hit && control.enabled) : null,
       expectControls ? control : '收起、评论页或原版布局');
   }
+  check('progress-track', expectControls ? state.progress.track.visible : null, state.progress?.track);
+  check('progress-input', expectControls ? state.progress.input.hit === true && state.progress.input.enabled : null,
+    state.progress?.input);
   const lyricView = expectControls && state.view === 'lyrics';
   check('歌词舞台', lyricView && state.nativeLyrics ? state.stage?.visible === true :
     expectControls && ['queue', 'none'].includes(state.view) ? !state.stage?.visible : null,
@@ -345,6 +377,12 @@ export function smokeStatus({ cases, finalError, differences }, aborted = false)
 export async function inspect(session, versions = {}, interrupted = () => false) {
   const { command, page, errors, engine, targetId } = session;
   const report = { versions: { ...versions, engine }, cases: [] };
+  const startedAt = Date.now();
+  const fresh = entry => Number.isFinite(entry.timestamp) && entry.timestamp > startedAt;
+  const newErrors = offset => errors.slice(offset).filter(fresh).map(entry => entry.message);
+  const history = () => errors.filter(entry => !fresh(entry)).map(({ message, timestamp }) => ({
+    message, timestamp: Number.isFinite(timestamp) ? timestamp : null,
+  }));
   let windowId, bounds;
   try {
     await command('Runtime.enable');
@@ -361,10 +399,11 @@ export async function inspect(session, versions = {}, interrupted = () => false)
     }
     report.initial = { page: await page(), window: bounds };
   } catch (error) {
-    return { ...report, status: 'failed', reason: reason(error) };
+    return { ...report, sessionHistory: history(), status: 'failed', reason: reason(error) };
   }
   const initial = report.initial.page;
-  report.initial.pageErrors = [...errors];
+  report.initial.pageErrors = newErrors(0);
+  report.sessionHistory = history();
   report.versions.pageSkin = initial.skinVersion;
   report.versions.pageJs = initial.jsVersions;
   report.versions.pageCss = initial.cssVersions;
@@ -416,7 +455,7 @@ export async function inspect(session, versions = {}, interrupted = () => false)
       const observed = result.observed;
       // 闲置时仍按展开态检查。页脚的消失是待查缺陷。
       const expectControls = !collapsed && initial.expanded && observed.styled && observed.scene !== 'comment';
-      result.checks = assertions(observed, errors.slice(errorStart), expectControls);
+      result.checks = assertions(observed, newErrors(errorStart), expectControls);
       if (expected && !expected(observed)) result.checks.push({ name: '目标状态', status: 'failed' });
       const foreground = !observed.documentHidden && observed.focus;
       if (foreground && observed.sample && expectControls && observed.view === 'lyrics') {
@@ -468,7 +507,7 @@ export async function inspect(session, versions = {}, interrupted = () => false)
           result.recoveryErrors = recoveryErrors;
         }
       }
-      result.pageErrors = errors.slice(errorStart);
+      result.pageErrors = newErrors(errorStart);
       if (result.pageErrors.length && result.status !== 'skipped') result.status = 'failed';
     }
     return result;
@@ -612,6 +651,7 @@ export async function inspect(session, versions = {}, interrupted = () => false)
     report.differences = compare(initial, report.final.page);
     if (!isDeepStrictEqual(bounds, report.final.window)) report.differences.push('window');
   } catch (error) { report.finalError = reason(error); }
+  report.sessionHistory = history();
   report.status = smokeStatus(report, interrupted() || dirty);
   return report;
 }

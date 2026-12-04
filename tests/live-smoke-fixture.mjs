@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 本机已有的 Chrome、窗口模式、隔离输出目录。
- * [OUTPUT]: 正常、两类缺陷和异常恢复的自动断言与 JSON 证据。
+ * [OUTPUT]: 正常、缺陷、恢复与生产进度样式的自动断言和 JSON 证据。
  * [POS]: 串行启动独立 Chrome 和回环页面。通过 CDP 实测窗口和视口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,6 +12,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspect, openPage } from './live-smoke.mjs';
+import { playbackStyle } from '../src/playback-style.mjs';
 
 function host(variant) {
   const main = document.querySelector('main');
@@ -88,6 +89,7 @@ const fixture = variant => `<!doctype html><meta charset="utf-8">
   footer, header {padding:8px}
   .tab-group{opacity:0}
   .hl-artwork{width:30px;height:30px;background:red}
+  .slider-vinyl .track{width:110px;height:4px;background:white;}
   .hl-word{background:linear-gradient(90deg,white 50%,transparent 50%);-webkit-background-clip:text;color:transparent}
 </style>
 <style id="hl-motion-style">.hl-stage{padding:8px}</style>
@@ -115,20 +117,91 @@ const fixture = variant => `<!doctype html><meta charset="utf-8">
   </div>
   <footer class="page-footer">
     <div class="middle"><button class="play-btn">播放</button></div>
-    <div class="slider-vinyl"><input type="range" aria-label="进度"></div>
+    <div class="slider-vinyl"><div class="track"></div><input type="range" aria-label="进度"></div>
     <div class="hl-volume"><input type="range" aria-label="音量"></div>
     <button data-testid="tid_playbar_playlist_btn">原生队列</button>
   </footer>
 </main>
 <script>(${host})(${JSON.stringify(variant)})</script>`;
 
+const progressFixture = `<!doctype html><meta charset="utf-8">
+<style>${playbackStyle({ miniIcon: '', transport: '', speakers: '' })}
+  .VinylPageContainer_Progress[data-hl-player] .page-footer {
+    position: relative; inset: auto; width: 320px; margin: 90px;
+  }
+  .slider-vinyl { position: relative; width: 320px; }
+  .slider-vinyl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; z-index: 1; }
+  .unpainted .track::before { background: none !important; }
+  .overlay { position: absolute; inset: -8px; z-index: 2; pointer-events: auto; }
+</style>
+<main class="VinylPageContainer_Progress" data-hl-player="wide">
+  <footer class="page-footer">
+    <div class="slider-vinyl" style="--track-precent:50%">
+      <div class="track"></div><input type="range" value="50">
+      <div class="overlay" hidden>不得出现在巡检输出中的文本</div>
+    </div>
+  </footer>
+</main>`;
+
+async function exerciseProgress(session) {
+  const variants = {
+    healthy: '',
+    missingTrack: "track.remove()",
+    hiddenRail: "rail.style.display='none'",
+    transparentRail: "rail.style.opacity='0'",
+    hiddenTrack: "track.style.visibility='hidden'",
+    unpaintedTrack: "rail.classList.add('unpainted'); track.style.setProperty('background','transparent','important')",
+    missingInput: "input.remove()",
+    hiddenInput: "input.style.display='none'",
+    disabledInput: "input.disabled=true",
+    passiveInput: "input.style.pointerEvents='none'",
+    blockedInput: "overlay.hidden=false",
+  };
+  const result = {};
+  for (const [name, change] of Object.entries(variants)) {
+    if (change) {
+      const prepare = `(() => {
+        const rail = document.querySelector('.slider-vinyl'), track = rail.querySelector('.track');
+        const input = rail.querySelector('input'), overlay = rail.querySelector('.overlay');
+        ${change};
+      })()`;
+      const reply = await session.command('Runtime.evaluate', { expression: prepare });
+      assert(!reply.exceptionDetails, name);
+    }
+    result[name] = (await session.page()).progress;
+    // 仅恢复离线夹具的 DOM。每个反例都从同一组生产样式开始。
+    if (change) {
+      const reset = `(() => {
+        const rail = document.querySelector('.slider-vinyl');
+        rail.classList.remove('unpainted'); rail.removeAttribute('style'); rail.style.setProperty('--track-precent','50%');
+        rail.innerHTML = '<div class="track"></div><input type="range" value="50"><div class="overlay" hidden>不得出现在巡检输出中的文本</div>';
+      })()`;
+      await session.command('Runtime.evaluate', { expression: reset });
+    }
+  }
+  await writeFile(join(evidence, 'progress.json'), JSON.stringify(result, null, 2) + '\n');
+  assert.equal(result.healthy.track.visible, true, '透明输入不能使绘制轨道失败');
+  assert.equal(result.healthy.input.opacity, '0');
+  assert.equal(result.healthy.input.hit, true);
+  for (const name of ['missingTrack', 'hiddenRail', 'transparentRail', 'hiddenTrack', 'unpaintedTrack']) {
+    assert.equal(result[name].track.visible, false, name);
+  }
+  for (const name of ['missingInput', 'hiddenInput', 'transparentRail', 'passiveInput', 'blockedInput']) {
+    assert.equal(result[name].input.hit ?? false, false, name);
+  }
+  assert.equal(result.disabledInput.input.enabled, false);
+  assert(result.blockedInput.input.blockers.some(item => item.tag === 'div' && item.classes.includes('overlay') &&
+    item.pointerEvents === 'auto'));
+  assert(!JSON.stringify(result).includes('不得出现在巡检输出中的文本'));
+}
+
 const [chrome, evidence, mode, ...extra] = process.argv.slice(2);
-assert(chrome && evidence && (!mode || mode === '--headful') && !extra.length,
-  '用法: node tests/live-smoke-fixture.mjs <Chrome 可执行文件> <隔离输出目录> [--headful]');
+assert(chrome && evidence && (!mode || ['--headful', '--progress-only'].includes(mode)) && !extra.length,
+  '用法: node tests/live-smoke-fixture.mjs <Chrome 可执行文件> <隔离输出目录> [--headful|--progress-only]');
 await mkdir(evidence, { recursive: true });
 const server = createServer((req, res) => {
   const variant = req.url.slice(1);
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(fixture(variant));
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(variant === 'progress' ? progressFixture : fixture(variant));
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -137,7 +210,7 @@ async function exercise(variant) {
   const profile = await mkdtemp(join(evidence, variant + '-'));
   let session;
   const fixtureUrl = 'http://127.0.0.1:' + server.address().port + '/' + variant;
-  const browser = spawn(chrome, [...(mode ? [] : ['--headless=new']), '--remote-debugging-port=0', '--user-data-dir=' + profile,
+  const browser = spawn(chrome, [...(mode === '--headful' ? [] : ['--headless=new']), '--remote-debugging-port=0', '--user-data-dir=' + profile,
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--window-size=1120,800',
     fixtureUrl], { stdio: 'ignore' });
   const exited = once(browser, 'exit').catch(() => {});
@@ -159,6 +232,7 @@ async function exercise(variant) {
       await delay(100);
     }
     assert(!session.skip, session.skip);
+    if (variant === 'progress') return await exerciseProgress(session);
     const originalPage = session.page;
     let mediaError = false;
     let windowError = false;
@@ -237,7 +311,7 @@ async function exercise(variant) {
         assert.equal(cell.status, 'failed');
         assert.equal(cell.observed.externalBarHidden, true);
         assert.equal(cell.restored.page.externalBarHidden, false);
-        for (const name of ['play', 'progress', 'volume']) {
+        for (const name of ['play', 'progress-track', 'progress-input', 'volume']) {
           assert(cell.checks.some(check => check.name === name && check.status === 'failed'));
         }
       }
@@ -260,12 +334,15 @@ async function exercise(variant) {
 }
 
 try {
-  const failures = [];
-  for (const variant of ['healthy', 'baseline', 'exception']) {
-    try { await exercise(variant); }
-    catch (error) { failures.push(error); }
+  if (mode === '--progress-only') await exercise('progress');
+  else {
+    const failures = [];
+    for (const variant of ['healthy', 'baseline', 'exception']) {
+      try { await exercise(variant); }
+      catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures, '巡检夹具断言失败');
+    const [normal, whiteBlock] = await Promise.all(['healthy', 'baseline'].map(name => readFile(join(evidence, name + '-word.png'))));
+    assert(!normal.equals(whiteBlock), '正常与白块的像素证据相同');
   }
-  if (failures.length) throw new AggregateError(failures, '巡检夹具断言失败');
-  const [normal, whiteBlock] = await Promise.all(['healthy', 'baseline'].map(name => readFile(join(evidence, name + '-word.png'))));
-  assert(!normal.equals(whiteBlock), '正常与白块的像素证据相同');
 } finally { server.close(); }
