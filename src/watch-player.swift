@@ -2,7 +2,7 @@
  * [INPUT]: NSWorkspace 提供启动事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
  * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
  *           每 6 小时检查一次更新，收到 SIGUSR1 时立即检查。网易云与字体脚本都退出后替换后台副本，再以新版重新执行自己。
- * [POS]: 登录项空闲时等候事件。字体脚本报告接管的 PID，监听器串行安排下一次接管。只有从部署目录运行时才自动更新。
+ * [POS]: 登录项空闲时等候事件。字体脚本区分发现与成功接管的 PID，监听器串行安排下一次接管。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import AppKit
@@ -106,8 +106,8 @@ private final class Watcher {
                 // 脚本重开客户端后会报告新 PID。用户快速退出再开则产生另一个 PID。
                 let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 let reported = result.split(separator: "\n").compactMap { line -> pid_t? in
-                    guard line.hasPrefix("WATCHED_PID ") else { return nil }
-                    return pid_t(line.dropFirst("WATCHED_PID ".count))
+                    guard line.hasPrefix("ATTACHED_PID ") else { return nil }
+                    return pid_t(line.dropFirst("ATTACHED_PID ".count))
                 }
                 if reported.contains(app.processIdentifier) || (finished.terminationStatus != 0 && reported.isEmpty) {
                     attempted = Session(app)

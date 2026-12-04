@@ -1,10 +1,10 @@
 /**
  * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
  *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
- * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。向监听器报告已接管的 PID。officialPaths 供测试核对路径还原。
+ * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别向监听器报告发现及首次接管成功的 PID。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
- * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
+ * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -334,11 +334,14 @@ async function main() {
   const startupDeadline = Date.now() + 20000;
   let verified = false;
   let attached = false, attachError;
+  let retryDelay = 1000;
   try {
     while (alive(pid) && (!watchPID || (parent > 1 && process.ppid === parent))) {
+      let owned = false;
       try {
         if (!verified) verified = await ownsListener(pid, port);
         if (!verified) throw new Error('官方主进程尚未监听本机端口。');
+        owned = true;
         const response = await fetch(endpoint + '/json/list', { signal: AbortSignal.timeout(1200), redirect: 'error' });
         if (!response.ok) throw new Error('DevTools 尚未就绪');
         const targets = await response.json();
@@ -352,6 +355,7 @@ async function main() {
             sessions.set(target.id, socket);
             glass.connect(socket);
             updates.connect(socket);
+            if (!attached && watchPID) process.stdout.write('ATTACHED_PID ' + pid + '\n');
             attached = true;
           } catch (error) {
             attachError = error.message;
@@ -368,9 +372,14 @@ async function main() {
       }
 
       if (!attached && Date.now() > startupDeadline) {
-        throw new Error('网易云音乐已打开，但未能连接它的网页界面。'+(attachError || ''));
+        if (!watchPID || !owned || attachError) {
+          throw new Error('网易云音乐已打开，但未能连接它的网页界面。'+(attachError || ''));
+        }
+        if (retryDelay === 1000) report('网易云网页尚未就绪，继续等待。');
+        retryDelay = Math.min(retryDelay * 2, 8000);
+        verified = false;
       }
-      await delay(1000);
+      await delay(attached ? 1000 : retryDelay);
     }
   } finally {
     for (const socket of sessions.values()) socket.close();
