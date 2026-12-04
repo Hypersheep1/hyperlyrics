@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 序列化正式歌词渲染器，注入原生歌词列表、合成 YRC 和播放器时钟。
-  [OUTPUT]: 核对重复句的逐词归属、实际定位指令、时间索引、暂停恢复与滑块量化。
+  [OUTPUT]: 核对重复句的逐词归属、实际定位指令、时间索引、前奏键盘入口、暂停恢复与滑块量化。
   [POS]: 每个用例使用独立文档。逐项记录实测值，保留同批对照结果。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -142,6 +142,21 @@ await test('A02 仅有滑块',[6000,'6'],()=>fixture({...coarse,step:'1',precise
   slider.value=6;
   await update();
   return [clock(),read()];
+}));
+
+await test('L34 / L35',[['5','false'],['5','true'],['20','true']],()=>fixture({
+  lines:[[5,'首句'],[20,'下一句']],at:0
+},async ({doc,slider,sample,update})=>{
+  const tabStops=()=>Array.from(doc.querySelectorAll('.hl-stage .hl-line[tabindex="0"]:not(.hl-offscreen)'),
+    button=>[button.dataset.time,button.getAttribute('aria-current')]).flat();
+  const result=[tabStops()];
+  for(const time of [5,21]) {
+    slider.value=time;
+    sample(time);
+    await update();
+    result.push(tabStops());
+  }
+  return result;
 }));
 
 const result=document.querySelector('#result');
