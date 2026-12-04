@@ -6,7 +6,8 @@
 - `injection.test.mjs` 用正式页面源码检查两种启动时机的故障隔离、去重、等长替换中间规则和嵌套声明更新。
 - `host-compat.test.mjs` 检查正式注入源码的 Chromium 116 兼容写法及 CSS 过滤对照。允许同一规则内有效的 `-webkit-background-clip:text` 后备。
 - `compat-css.mjs` 从注入模板提取 CSS。静态扫描与回环响应过滤共用已确认的版本规则。
-- `run-browser.mjs` 启动本机 Chromium，用独立配置和回环端口运行全部 HTML 夹具。为注入夹具提供正式序列化源码。JSON 记录请求的图形后端配置。每格记录实测视口、媒体偏好、异常、日志和断言。标准错误输出进度。
+- `run-browser.mjs` 启动本机 Chromium，用独立配置和回环端口运行全部 HTML 夹具。为注入夹具提供正式序列化源码。JSON 记录请求的图形后端配置。每格记录实测视口、媒体偏好、异常、日志和断言。标准错误输出进度。直接浏览器退出后释放标准错误读取端。
+- `run-browser.test.mjs` 以合成浏览器验证子孙仍持标准错误时的 JSON、退出码和配置清理。
 - `fallback-clip.html` 使用正式逐词后备样式。用矩阵入口读取截图，确认亮字形及黑色空白同时存在。
 - `official-paths.test.mjs` 在临时目录模拟 App Store 新装的 NeteaseMusic.app，检查官方目录与主程序还原成磁盘拼写。目录缺失时保留原路径。用假 AppKit 记录检查跳过空应用路径。
 - `update-bridge.test.mjs` 检查包内版本读取、旧副本状态的处理、连接与问候时推送、状态文件替换后推送给所有页面，以及检查请求的转交。

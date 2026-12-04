@@ -1,7 +1,7 @@
 /**
  * [INPUT]: tests/ 的 HTML 夹具、本机 Chromium、CSS 过滤规则和正式页面注入源码。
  * [OUTPUT]: 输出请求的图形后端配置及各引擎、媒体偏好、视口的结果、日志和像素读数。
- * [POS]: 经回环服务器和独立 CDP 会话运行夹具。由浏览器选择图形后端，或显式请求 SwiftShader。
+ * [POS]: 经回环服务器和独立 CDP 会话运行夹具。由浏览器选择图形后端，或显式请求 SwiftShader。浏览器退出后释放本方标准错误读取端。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { spawn } from 'node:child_process';
@@ -293,6 +293,8 @@ async function runEngine(engine, binary, cdpPort, cells, origin, seconds, artifa
       chrome.kill('SIGKILL');
       await exited;
     }
+    // 子孙仍可持有标准错误写入端。浏览器退出后释放本方读取端。
+    chrome.stderr.destroy();
     await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   }
   return rows;
