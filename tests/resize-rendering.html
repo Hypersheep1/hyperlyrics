@@ -26,7 +26,7 @@
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
 import { installBackdrop } from '../src/backdrop.mjs';
-import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { lyricMotionSource } from '../src/lyric-motion.mjs';
 import { createWordEmphasis } from '../src/word-emphasis.mjs';
 const paint = () => new Promise(requestAnimationFrame);
 const check = (condition, message) => { if (!condition) throw Error(message); };
@@ -82,7 +82,7 @@ async function run() {
     read() {return {waves:new Float32Array([.24,.75,0,0,0,0,0,0])};}
   };
   const clock = resizeTimers();
-  for (const [render, dependency] of [[installLyricMotion, createWordEmphasis], [installBackdrop, () => beats]]) {
+  for (const [render, dependency] of [[lyricMotionSource, createWordEmphasis], [installBackdrop, () => beats]]) {
     const install = Function('location','dependency','setTimeout','clearTimeout','const createHostAdapter='+createHostAdapter+';(' + render.toString() + ')(dependency)');
     install({protocol:'orpheus:'}, dependency, clock.set, clock.clear);
   }

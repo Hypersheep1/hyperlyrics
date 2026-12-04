@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 序列化正式歌词渲染器，注入原生歌词列表、合成 YRC 和播放器时钟。
-  [OUTPUT]: 核对重复句的逐词归属、希腊词尾匹配、实际定位指令、时间索引、前奏键盘入口、暂停恢复、滑块量化与双向后备填色。
+  [OUTPUT]: 核对重复句的逐词归属、希腊词尾匹配、实际定位指令、时间索引、前奏键盘入口、暂停恢复、滑块量化、双向后备填色与帧异常恢复。
   [POS]: 每个用例使用独立文档。逐项记录实测值，保留同批对照结果。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -11,7 +11,7 @@
 <pre id="result">正在检查歌词时间…</pre>
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
-import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { lyricMotionSource } from '../src/lyric-motion.mjs';
 import { createWordEmphasis } from '../src/word-emphasis.mjs';
 
 const results=[];
@@ -24,7 +24,7 @@ async function test(id, expected, run) {
   }
 }
 
-async function fixture({lines, yrc=[], at=5, step='any', precise=true, unmeasurable=false}, verify) {
+async function fixture({lines, yrc=[], at=5, step='any', precise=true, unmeasurable=false, onPaint}, verify) {
   const frame=document.createElement('iframe');
   frame.width=460;
   frame.height=500;
@@ -57,8 +57,13 @@ async function fixture({lines, yrc=[], at=5, step='any', precise=true, unmeasura
     }
     const response=async()=>({json:async()=>({yrc:{lyric:yrc.map(([ms,text,duration=500])=>`[${ms},${duration}](${ms},${duration},0)${text}`).join('\n')}})});
     if(unmeasurable) win.Range.prototype.getClientRects=()=>[];
-    win.Function('location','fetch','host','('+installLyricMotion+')('+createWordEmphasis+',host)')(
-      {protocol:'orpheus:'},response,createHostAdapter());
+    const createWords=win.Function('return '+createWordEmphasis)();
+    const words=onPaint ? (...args)=>{
+      const draw=createWords(...args);
+      return (...frame)=>{onPaint();draw(...frame);};
+    } : createWords;
+    win.Function('location','fetch','host','words','('+lyricMotionSource+')(words,host)')(
+      {protocol:'orpheus:'},response,createHostAdapter(),words);
     const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
     async function update() {
       const end=win.performance.now()+75;
@@ -183,6 +188,36 @@ for(const [id,dir,text,angle] of [['L50','rtl','سلام','270deg'],['L51','ltr'
       return [style.direction,word.dataset.fill,gradient,style.webkitBackgroundClip];
     }));
   }
+}
+
+for(const persistent of [false,true]) {
+  let remaining=0, faults=0, paints=0;
+  const id=persistent?'O-02 持续失败':'O-02 单次失败';
+  function onPaint() {
+    if(remaining>0) {
+      remaining--;
+      faults++;
+      throw Error(id);
+    }
+    paints++;
+  }
+  await test(id,true,()=>fixture({...repeated,onPaint},async ({win,update})=>{
+    win.addEventListener('error',event=>{if(event.error?.message===id) event.preventDefault();});
+    const reports=[], initial=paints;
+    win.hlModuleFailed=message=>reports.push(message);
+    remaining=persistent?Infinity:1;
+    if(persistent) await new Promise(resolve=>win.setTimeout(resolve,650));
+    else await update();
+    const paused=paints===initial, blocked=persistent && paused;
+    if(persistent) {
+      remaining=0;
+      await new Promise(resolve=>win.setTimeout(resolve,600));
+    }
+    const failures=win.__hlFailures||[];
+    const recorded=reports.length===1 && failures.length===1 && failures[0]===reports[0] && failures[0].includes(id);
+    const recovered=paints>initial, bounded=persistent ? blocked && faults>=2 && faults<=4 : faults===1;
+    return recorded && recovered && bounded ? true : {recorded,recovered,blocked,faults,reports};
+  }));
 }
 
 const result=document.querySelector('#result');

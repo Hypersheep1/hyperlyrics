@@ -23,7 +23,7 @@ import { createHostAdapter } from '../src/host.mjs';
 import { installPlayback } from '../src/playback.mjs';
 import { createPlaybackArtwork } from '../src/playback-artwork.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
-import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { lyricMotionSource } from '../src/lyric-motion.mjs';
 import { createWordEmphasis } from '../src/word-emphasis.mjs';
 import { installUpdateNotice } from '../src/update-notice.mjs';
 
@@ -374,7 +374,7 @@ async function verifyRemount() {
     const rules=playbackStyle({miniIcon:'',transport:'',speakers:''});
     win.Function('location','localStorage','css','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(css,undefined,'+createPlaybackArtwork+')')({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
     const lyrics='[1000,3000](1000,3000,0)第一句\n[4000,4000](4000,4000,0)第二句';
-    win.Function('location','fetch','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')(
+    win.Function('location','fetch','const createHostAdapter='+createHostAdapter+';('+lyricMotionSource+')('+createWordEmphasis.toString()+')')(
       {protocol:'orpheus:'},async()=>({json:async()=>({yrc:{lyric:lyrics}})}));
     const nextFrame=()=>new Promise(r=>win.requestAnimationFrame(r));
     async function until(test){const until=performance.now()+1200;while(!test() && performance.now()<until)await nextFrame();return test();}
@@ -484,7 +484,7 @@ function verifyIconFallback() {
 const result = query('#result');
 try {
   verifyIconFallback();
-  Function('location', 'const createHostAdapter='+createHostAdapter+';(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
+  Function('location', 'const createHostAdapter='+createHostAdapter+';(' + lyricMotionSource + ')()')({protocol:'orpheus:'});
   await verify();
   await verifyProgress();
   await verifyRemount();

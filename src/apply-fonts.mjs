@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
+ * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。lyric-motion.mjs 提供含样式的歌词安装源码。render-symbols 从系统生成控件图标。
  *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 供测试核对路径还原。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
@@ -11,7 +11,7 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHostAdapter } from './host.mjs';
 import { createWordEmphasis } from './word-emphasis.mjs';
-import { installLyricMotion } from './lyric-motion.mjs';
+import { lyricMotionSource } from './lyric-motion.mjs';
 import { installBackdrop } from './backdrop.mjs';
 import { createBeatTap } from './beat-tap.mjs';
 import { installPlayback } from './playback.mjs';
@@ -248,7 +248,7 @@ export function documentSource(css) {
     ['typography',applyTypography,''],
     ['playback',installPlayback,JSON.stringify(css)+',host,'+createPlaybackArtwork],
     ['update-notice',installUpdateNotice,''],
-    ['lyric-motion',installLyricMotion,createWordEmphasis+',host'],
+    ['lyric-motion',lyricMotionSource,createWordEmphasis+',host'],
     ['backdrop',installBackdrop,createBeatTap+',host'],
   ].map(([name,install,args]) => '['+JSON.stringify(name)+',()=>('+install+')('+args+')]');
   return '(()=>{const host=('+createHostAdapter+')();('+installModules+')(['+modules.join(',')+']);})()';

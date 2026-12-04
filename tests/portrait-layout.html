@@ -14,7 +14,7 @@ import { createHostAdapter } from '../src/host.mjs';
 import { installPlayback } from '../src/playback.mjs';
 import { createPlaybackArtwork } from '../src/playback-artwork.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
-import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { lyricMotionSource } from '../src/lyric-motion.mjs';
 
 async function verify(width, height) {
   const frame = document.createElement('iframe');
@@ -77,7 +77,7 @@ async function verify(width, height) {
     tab.onclick=()=>nativeClicks++;
     const location = {protocol:'orpheus:'};
     win.Function('location','localStorage','rules','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(rules,undefined,'+createPlaybackArtwork+')')(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
-    win.Function('location','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')()')(location);
+    win.Function('location','const createHostAdapter='+createHostAdapter+';('+lyricMotionSource+')()')(location);
     await paint(); await paint();
     const rect = s => query(s).getBoundingClientRect();
     const inside = r => r.width>0 && r.height>0 && r.left>=-.5 && r.right<=width+.5 && r.top>=-.5 && r.bottom<=height+.5;
