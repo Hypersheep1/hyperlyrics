@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页渲染器、封面工厂、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。缺失或失败时清除控件封面，忽略迟到的旧高清请求。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。
+  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。缺失或失败时清除控件封面，忽略迟到的旧高清请求。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。空图集保留原生图标和自定义键的可见标记。
             「更多」菜单末尾的版本行随更新状态改变标题和可点状态，点按请求立即检查。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -438,8 +438,52 @@ async function verifyRemount() {
   } finally {frame.remove();}
 }
 
+function verifyIconFallback() {
+  const frame=document.createElement('iframe');
+  document.body.append(frame);
+  try {
+    const doc=frame.contentDocument, win=frame.contentWindow;
+    const icon='<svg width="20" height="20"><rect width="20" height="20" fill="white"/></svg>';
+    doc.body.innerHTML=`<div class="MiniModeIconBar_test"><button title="mini">${icon}</button></div>
+      <main class="VinylPageContainer_test" data-hl-player="wide">
+        <div class="middle"><button data-testid="tid_playbar_prev_btn">${icon}</button>
+        <button class="play-btn">${icon}</button>
+        <button data-testid="tid_playbar_next_btn">${icon}</button>
+        <button class="hl-mode"></button></div>
+        <div class="hl-volume"><button aria-pressed="true"></button><input type="range"><button></button></div>
+      </main>`;
+    const style=doc.createElement('style');
+    doc.head.append(style);
+    const atlas='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2213%22%20height=%221%22%3E%3Cpath%20d=%22M0%200h13v1H0z%22/%3E%3C/svg%3E';
+    for (const [name,icons] of [
+      ['正常图集',{miniIcon:atlas,transport:atlas,speakers:atlas}],
+      ['助手失败',{miniIcon:'',transport:'',speakers:''}],
+      ['部分图集',{miniIcon:'',transport:atlas,speakers:''}],
+    ]) {
+      style.textContent=playbackStyle(icons);
+      const mini=doc.querySelector('[title="mini"] svg');
+      const native=[...doc.querySelectorAll('.middle svg')];
+      const raw=elt=>win.getComputedStyle(elt);
+      const pseudo=elt=>win.getComputedStyle(elt,'::after');
+      const miniVisible=raw(mini).visibility==='visible' && mini.getBoundingClientRect().width>0;
+      const nativeVisible=native.map(svg=>raw(svg).opacity!=='0' && svg.getBoundingClientRect().width>0);
+      const mode=pseudo(doc.querySelector('.hl-mode')), volume=pseudo(doc.querySelector('.hl-volume button'));
+      const mask=pseudo(native[1].parentElement).webkitMaskImage;
+      console.log(name,JSON.stringify({miniVisible,nativeVisible,mask,mode:mode.content,volume:volume.content}));
+      check(miniVisible===!icons.miniIcon,name+'：迷你播放器原生图标显隐错误');
+      check(nativeVisible.every(visible=>visible===!icons.transport),name+'：原生播放和上下曲图标显隐错误');
+      check(icons.transport ? mask.includes('data:image/') : mask==='none',name+'：播放替代图标蒙版错误');
+      check(icons.transport ? mode.webkitMaskImage.includes('data:image/') : mode.content==='"随机"',
+        name+'：随机播放键缺少可见标记');
+      check(icons.speakers ? volume.webkitMaskImage.includes('data:image/') : volume.content==='"恢复"',
+        name+'：音量键缺少可见标记');
+    }
+  } finally {frame.remove();}
+}
+
 const result = query('#result');
 try {
+  verifyIconFallback();
   Function('location', 'const createHostAdapter='+createHostAdapter+';(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
   await verify();
   await verifyProgress();

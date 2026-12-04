@@ -1,17 +1,57 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
- * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。
+ * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。缺少图集时保留原生图标，自定义键显示文字或符号。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function playbackStyle({ miniIcon, transport, speakers }) {
   const slider='[class^="VinylPageContainer_"][data-hl-player] .slider-vinyl';
-  return `
-    @property --hl-shift {syntax:'<length>';inherits:true;initial-value:0px;}
+  const miniStyle=miniIcon ? `
     [class^="MiniModeIconBar_"] [title="mini"] svg { visibility:hidden; }
     [class^="MiniModeIconBar_"] [title="mini"] {
       background:currentColor; -webkit-mask:url("${miniIcon}") center / contain no-repeat;
     }
+    ` : '';
+  const transportStyle=transport ? `
+    [class^="VinylPageContainer_"][data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"]) svg {opacity:0;}
+    [class^="VinylPageContainer_"][data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"])::after {
+      content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;
+      width:clamp(26px,4.9vh,40px);height:clamp(26px,4.9vh,40px);background:rgba(255,255,255,.8);}
+    [data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"])::after,
+    .hl-song-actions :is(summary,.hl-favorite)::after,.hl-mode::after,.hl-view-glass button::after {
+      -webkit-mask-image:url("${transport}");-webkit-mask-size:1300% 100%;-webkit-mask-repeat:no-repeat;
+      -webkit-mask-position:calc(var(--hl-symbol,0) * 100% / 12) center;}
+    [class^="VinylPageContainer_"][data-hl-player] .middle .play-btn::after {
+      --hl-symbol:1;width:clamp(25px,4.15vh,36px);height:clamp(25px,4.15vh,36px);background:rgba(255,255,255,.92);}
+    [data-hl-player] .middle .play-btn:has([aria-label="pause"])::after {--hl-symbol:2;}
+    [data-hl-player] .middle [data-testid="tid_playbar_next_btn"]::after {--hl-symbol:3;}
+    ` : '';
+  const transportFallback=transport ? '' : `
+    .hl-song-actions :is(summary,.hl-favorite)::after,.hl-mode::after,.hl-view-glass button::after {
+      background:none;width:auto;height:auto;font:600 12px/1 system-ui;white-space:nowrap;}
+    .hl-actions summary::after {content:"⋯";}
+    .hl-favorite::after {content:"☆";}
+    .hl-favorite[aria-pressed="true"]::after {content:"★";}
+    .hl-mode::after {content:"随机";}
+    .hl-mode.hl-repeat::after {content:"循环";width:auto;height:auto;}
+    .hl-mode.hl-repeat[data-single]::after {content:"单曲";}
+    .hl-view-glass .hl-view-lyrics::after {content:"词";width:auto;height:auto;}
+    .hl-view-glass .hl-view-queue::after {content:"队列";width:auto;height:auto;}
+    .hl-view-glass .hl-translation::after {content:"译";width:auto;height:auto;}
+    `;
+  const speakerStyle=speakers ? `
+    .hl-volume button::after {-webkit-mask-image:url("${speakers}");-webkit-mask-size:300% 100%;
+      -webkit-mask-repeat:no-repeat;-webkit-mask-position:left center;}
+    ` : `
+    .hl-volume button::after,.hl-volume button:last-child::after {
+      background:none;width:auto;height:auto;font:600 10px/1 system-ui;white-space:nowrap;}
+    .hl-volume button:first-child::after {content:"静音";}
+    .hl-volume button[aria-pressed="true"]::after {content:"恢复";}
+    .hl-volume button:last-child::after {content:"最大";}
+    `;
+  return `
+    @property --hl-shift {syntax:'<length>';inherits:true;initial-value:0px;}
+    ${miniStyle}
     ${slider} {--hl-rail-height:6.25px;top:0!important;bottom:auto!important;
       height:var(--hl-rail-height)!important;background:transparent!important;}
     [class^="VinylPageContainer_"][data-hl-player="portrait"] .slider-vinyl {--hl-rail-height:10px;}
@@ -107,18 +147,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     [class^="VinylPageContainer_"][data-hl-player] .middle {height:clamp(54px,11vh,96px)!important;}
     [class^="VinylPageContainer_"][data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"]) {
       position:relative;width:44px!important;height:44px!important;min-width:0!important;overflow:visible;}
-    [class^="VinylPageContainer_"][data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"]) svg {opacity:0;}
-    [class^="VinylPageContainer_"][data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"])::after {
-      content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;
-      width:clamp(26px,4.9vh,40px);height:clamp(26px,4.9vh,40px);background:rgba(255,255,255,.8);}
-    [data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"])::after,
-    .hl-song-actions :is(summary,.hl-favorite)::after,.hl-mode::after,.hl-view-glass button::after {
-      -webkit-mask-image:url("${transport}");-webkit-mask-size:1300% 100%;-webkit-mask-repeat:no-repeat;
-      -webkit-mask-position:calc(var(--hl-symbol,0) * 100% / 12) center;}
-    [class^="VinylPageContainer_"][data-hl-player] .middle .play-btn::after {
-      --hl-symbol:1;width:clamp(25px,4.15vh,36px);height:clamp(25px,4.15vh,36px);background:rgba(255,255,255,.92);}
-    [data-hl-player] .middle .play-btn:has([aria-label="pause"])::after {--hl-symbol:2;}
-    [data-hl-player] .middle [data-testid="tid_playbar_next_btn"]::after {--hl-symbol:3;}
+    ${transportStyle}
     .hl-mode,.hl-song-actions {display:none;}
     [data-hl-layout] .hl-song-actions {position:absolute;right:0;top:50%;transform:translateY(-50%);display:flex;
       align-items:center;gap:var(--hl-action-gap);z-index:5;-webkit-app-region:no-drag;}
@@ -181,12 +210,12 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       top:calc(min(94vh,100vh - var(--hl-view-bottom) - var(--hl-view-size) - 20px) - var(--hl-footer-top));}
     .hl-volume button {appearance:none;display:grid;place-items:center;width:28px;height:28px;
       color:inherit;background:transparent;border:0;padding:0;cursor:pointer;}
-    .hl-volume button::after {content:"";background:currentColor;width:16px;height:16px;
-      -webkit-mask:url("${speakers}") left center / 300% 100% no-repeat;}
+    .hl-volume button::after {content:"";background:currentColor;width:16px;height:16px;}
     .hl-volume button[aria-pressed="true"]::after {-webkit-mask-position:center;}
     .hl-volume button:first-child {justify-items:start;}
     .hl-volume button:last-child {justify-items:end;}
     .hl-volume button:last-child::after {width:22px;height:22px;-webkit-mask-position:right center;}
+    ${speakerStyle}
     .hl-volume input {appearance:none;margin:0;border:0;padding:0;background:transparent;
       width:100%;min-width:0;height:28px;cursor:pointer;touch-action:none;}
     /* 悬停与拖动时滑轨加粗一倍并提亮，曲线与进度条一致。 */
@@ -367,5 +396,6 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .title-content-container {width:auto!important;flex:1;min-width:0;}
     @keyframes hl-queue-in {from {opacity:0;translate:0 10px;} to {opacity:1;translate:0 0;}}
     @keyframes hl-queue-out {from {opacity:1;} to {opacity:0;}}
+    ${transportFallback}
   `;
 }
