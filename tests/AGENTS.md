@@ -26,7 +26,7 @@
 
 - `watch-startup.test.mjs` 用虚拟时钟和假进程、端口与页面检查首次接管、退避、退出及独立启动。
 
-- `watch-session.test.py` 编译隔离的 Watcher。运行 `python3 tests/watch-session.test.py <scratchpad 目录>` 检查会话身份与串行派发。附加 `--updates` 验证退出、重开和空闲应用。
+- `watch-session.test.py` 编译隔离的 Watcher。运行 `python3 tests/watch-session.test.py <scratchpad 目录>` 检查会话身份与串行派发。附加 `--updates` 验证退出、重开与空闲应用。用虚拟时钟和信号桩检查定时、手动重排与唤醒。
 - `watch-session-fixture.swift.in` 提供假工作区、子进程、更新器和虚拟时钟。
 
 - `watch-health.test.py` 运行隔离的 single-dock 和 Finder 入口。用假 launchd、Dock 和签名验证运行状态、启动上限及同名任务保护。运行 `python3 tests/watch-health.test.py <scratchpad 目录>`。

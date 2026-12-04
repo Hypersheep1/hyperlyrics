@@ -4,6 +4,7 @@
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -12,10 +13,12 @@ work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 source = (tests.parent / 'src/watch-player.swift').read_text().split('\nlet args = CommandLine.arguments')[0]
 source = source.replace('import AppKit', 'import Foundation')
-source = source.replace('= Date()', '= Sim.now').replace('Date().timeIntervalSince', 'Sim.now.timeIntervalSince')
+source = source.replace('= Date()', '= Sim.now').replace('Date().timeIntervalSince', 'Sim.now.timeIntervalSince').replace('ContinuousClock', 'SimClock')
 source = source.replace('DispatchQueue.main.asyncAfter(deadline: .now() + 20)', 'Sim.after(20)')
 source = source.replace('Timer.scheduledTimer(withTimeInterval:', 'Sim.timer(withTimeInterval:')
-source = source.replace('DispatchQueue.main.async {', 'Sim.enqueue {').replace('updateQueue.async {', 'Sim.immediate {')
+source = source.replace('DispatchQueue.main.async {', 'Sim.enqueue {').replace('updateQueue.async {', 'Sim.background {')
+source = re.sub(r'\bsignal\(', 'Sim.ignore(', source)
+source = source.replace('DispatchSourceSignal', 'SimSignal').replace('DispatchSource.makeSignalSource', 'Sim.makeSignalSource')
 start = source.index('        let domain = Updater.bundleID')
 end = source.index('\n    }', start)
 source = source[:start] + '        return Sim.auto' + source[end:]
@@ -39,6 +42,8 @@ update_cases = {
     'W17 busy-apply': '0', 'W18 timer-fallback': '1', 'W19 ready-on-boot': '1',
     '21 reopened-before-apply': '0,1', '21 unrelated-exit': '0',
     '21 duplicate-exit': '1', '21 still-has-worker': '0,1',
+    '22 manual-replaces-deadline': '20,100,21700', '22 manual-off-then-enable': '30,1830',
+    '22 no-overlap': '60,21620', '22 catch-up-once': '20,50000',
 }
 cases = {**session_cases, **(update_cases if '--updates' in sys.argv else {})}
 failed = 0

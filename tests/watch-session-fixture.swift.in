@@ -13,12 +13,34 @@ enum Sim {
     static var main: [() -> Void] = []
     static func enqueue(_ cb: @escaping () -> Void) { main.append(cb) }
     static func drain() { while !main.isEmpty { main.removeFirst()() } }
-    static func immediate(_ cb: () -> Void) { cb() }
+    static var held: (() -> Void)?
+    static var holdBackground = false
+    static func background(_ cb: @escaping () -> Void) { if holdBackground { held = cb } else { cb() } }
+    static var signalHandlers: [Int32: () -> Void] = [:]
+    static var ignored: Set<Int32> = []
+    static func ignore(_ signum: Int32, _ handler: sig_t?) { ignored.insert(signum) }
+    static func makeSignalSource(signal: Int32, queue: DispatchQueue) -> SimSignal {
+        SimSignal(signum: signal)
+    }
     static func after(_ s: Int, _ cb: @escaping () -> Void) { events[time+s,default:[]].append(cb) }
     static func timer(withTimeInterval sec:Double, repeats:Bool, block:@escaping (Timer)->Void)->Timer {
         let token=Timer(timeInterval:sec,repeats:false){_ in}
-        func fire() { block(token); if repeats { after(Int(sec),fire) } }
-        after(Int(sec),fire); return token
+        let delay = Int(sec.rounded(.up))
+        func fire() {
+            guard token.isValid else { return }
+            block(token)
+            if repeats { after(delay, fire) }
+        }
+        after(delay, fire)
+        return token
+    }
+    static func wake(at end: Int) {
+        time = end
+        let due = events.keys.filter { $0 <= end }.sorted()
+        for key in due {
+            for run in events.removeValue(forKey: key)! { run() }
+            drain()
+        }
     }
     static func advance(_ end:Int) {
         while let n=events.keys.min(), n<=end {
@@ -29,6 +51,20 @@ enum Sim {
         }
         time=end
     }
+}
+struct SimSignal {
+    let signum: Int32
+    func setEventHandler(_ handler: @escaping () -> Void) { Sim.signalHandlers[signum] = handler }
+    func resume() {}
+}
+enum SimClock {
+    struct Instant: Comparable {
+        let time: Duration
+        static func < (left: Instant, right: Instant) -> Bool { left.time < right.time }
+        func advanced(by duration: Duration) -> Instant { Instant(time: time + duration) }
+        func duration(to other: Instant) -> Duration { other.time - time }
+    }
+    static var now: Instant { Instant(time: .seconds(Sim.time)) }
 }
 enum NodeRuntime { static func find(preferred:String,support:URL)->String? {preferred} }
 final class NSRunningApplication {
@@ -121,6 +157,38 @@ case "manual-off","first","six-hours","retry":
     Sim.auto=mode != "manual-off";u.fails=mode=="retry";watcher.start()
     Sim.advance(["manual-off":1800,"first":20,"six-hours":21620,"retry":1820][mode]!)
     outcome=u.checks.map(String.init).joined(separator:",")
+case "manual-replaces-deadline", "manual-off-then-enable", "no-overlap", "catch-up-once":
+    Sim.auto = mode != "manual-off-then-enable"
+    Sim.holdBackground = mode == "no-overlap"
+    watcher.start()
+    Sim.advance(20)
+    switch mode {
+    case "manual-replaces-deadline":
+        Sim.advance(100)
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.drain()
+        Sim.advance(21700)
+    case "manual-off-then-enable":
+        Sim.advance(30)
+        u.fails = true
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.drain()
+        Sim.auto = true
+        Sim.advance(1830)
+    case "no-overlap":
+        Sim.advance(25)
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.advance(60)
+        Sim.holdBackground = false
+        Sim.held?()
+        Sim.drain()
+        Sim.advance(21620)
+    default:
+        Sim.wake(at: 50000)
+        Sim.advance(50001)
+    }
+    outcome = u.checks.map(String.init).joined(separator: ",")
 case "no-worker-exit","worker-exit","busy-apply","timer-fallback","ready-on-boot":
     Sim.auto=mode=="busy-apply";u.ready=true
     if mode != "ready-on-boot"{NSRunningApplication.apps=[a]}

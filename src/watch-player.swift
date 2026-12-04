@@ -1,7 +1,7 @@
 /**
  * [INPUT]: NSWorkspace 提供启动和退出事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
  * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
- *           每 6 小时检查一次更新，收到 SIGUSR1 时立即检查。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
+ *           启动 20 秒后检查。成功后隔 6 小时，失败后隔 30 分钟。收到 SIGUSR1 时立即检查。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
  * [POS]: 登录项空闲时等候事件。监听器按派发时的 PID 和启动时间去重。只有接管成功的重开会话能替换该身份。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -48,7 +48,8 @@ private final class Watcher {
     private let updater: Updater?
     private let updateQueue = DispatchQueue(label: "io.github.hypersheep1.hyperlyrics.update")
     private var updateTimer: Timer?
-    private var checking = false, lastCheck: Date?, lastCheckFailed = false
+    private var checking = false
+    private var nextCheck = ContinuousClock.now
 
     init(node: URL, script: String, updater: Updater?) {
         self.node = node
@@ -150,27 +151,36 @@ private final class Watcher {
 
     private func startUpdates() {
         updater?.prepare(automatic: automatic)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [self] in checkForUpdates(manual: false) }
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [self] _ in
-            checkForUpdates(manual: false)
-            requestApply()
-        }
+        nextCheck = ContinuousClock.now.advanced(by: .seconds(20))
+        scheduleUpdateWake()
         // 字体脚本在用户点按「更多」菜单的版本行时发送 SIGUSR1。
         signal(SIGUSR1, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
-        source.setEventHandler { [self] in checkForUpdates(manual: true) }
+        source.setEventHandler { [self] in checkForUpdates() }
         source.resume()
         exitSignals.append(source)
     }
 
-    private func checkForUpdates(manual: Bool) {
-        guard let updater, !checking else { return }
-        if !manual {
-            guard automatic else { return }
-            if let lastCheck, Date().timeIntervalSince(lastCheck) < (lastCheckFailed ? 1800 : 21600) { return }
+    private func scheduleUpdateWake() {
+        let remaining = ContinuousClock.now.duration(to: nextCheck).components
+        let seconds = TimeInterval(remaining.seconds) + TimeInterval(remaining.attoseconds) / 1e18
+        // 半小时刻度仍用于重读自动检查设置和重试暂存包。
+        let delay = seconds > 0 ? min(seconds, 1800) : 1800
+        updateTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [self] _ in
+            if ContinuousClock.now >= nextCheck, automatic {
+                checkForUpdates()
+            } else {
+                requestApply()
+                scheduleUpdateWake()
+            }
         }
+    }
+
+    private func checkForUpdates() {
+        guard let updater, !checking else { return }
+        updateTimer?.invalidate()
         checking = true
-        lastCheck = Date()
+        let started = ContinuousClock.now
         updateQueue.async { [self] in
             var failed = false
             do { try updater.check() } catch {
@@ -180,7 +190,11 @@ private final class Watcher {
             }
             DispatchQueue.main.async { [self] in
                 checking = false
-                lastCheckFailed = failed
+                let interval = Duration.seconds(failed ? 1800 : 21600)
+                let deadline = started.advanced(by: interval)
+                let now = ContinuousClock.now
+                nextCheck = deadline > now ? deadline : now.advanced(by: interval)
+                scheduleUpdateWake()
                 requestApply()
             }
         }

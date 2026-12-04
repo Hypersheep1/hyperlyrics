@@ -21,7 +21,7 @@
 - `render-symbols.swift` 调用 AppKit，把本机系统图标绘入播放控件与视图切换键所需的透明图集。
 - `node-runtime.swift` 为部署和监听器查找并校验 Node.js 22 及以上版本。
 - `single-dock.swift` 安装及校验当前用户的监听项、Node、签名副本和 Dock 位置。官方路径与 Dock 路径都还原成磁盘拼写再比较。记录监听器输出。回滚逐步尝试并保留原始错误。remove 只清理已识别的部署、自动更新暂存目录和日志，保留专用 Node 运行时。原名 HyperLyrics 的登录项被识别为本应用：install 接管后删除旧包名副本与旧日志，remove 新旧一并清理。health 核对注册来源、参数和运行 PID。verify 复用健康判断并要求登录项指向新包名。重装只唤起已识别的停运任务一次，并限时等待运行状态。
-- `watch-player.swift` 监听官方进程启动，按派发时的 PID 和启动时间串行接管。仅在重开会话成功且 PID 与启动时间匹配时沿用该接管。官方目录用 resolvingSymlinksInPath 还原磁盘拼写后比较。Node 路径失效时查找备用运行时。没有可用版本时写日志后正常退出。从部署目录运行时调度自动更新：启动 20 秒后检查，之后每 6 小时一次，失败后 30 分钟重试，SIGUSR1 立即检查。AutomaticUpdates 设为 false 时停止定时检查。启动或收到官方退出事件后，在主线程复核网易云、字体脚本和更新检查均已空闲，再替换后台副本并 execv 新版监听器。
+- `watch-player.swift` 监听官方进程启动，按派发时的 PID 和启动时间串行接管。仅在重开会话成功且 PID 与启动时间匹配时沿用该接管。官方目录用 resolvingSymlinksInPath 还原磁盘拼写后比较。Node 路径失效时查找备用运行时。没有可用版本时写日志后正常退出。从部署目录运行时调度自动更新：以单调时钟调度。启动 20 秒后检查，成功间隔 6 小时，失败间隔 30 分钟。SIGUSR1 立即检查并重排截止时刻。半小时到点时重读设置并复核待应用的更新。AutomaticUpdates 设为 false 时停止定时检查。启动或收到官方退出事件后，在主线程复核网易云、字体脚本和更新检查均已空闲，再替换后台副本并 execv 新版监听器。
 - `updater.swift` 更新层，不含定时与进程状态。经 ReleaseTransport 读取 GitHub 最新发布，核对 SHA-256、GitHub digest、代码签名、应用标识与版本，暂存到 update/MeloLyrics.app。替换持有与 single-dock 相同的部署目录锁，用 RENAME_SWAP 原子交换。只替换后台副本，登录项、Node 与 Dock 的变更仍需 Install.command。GitHubTransport 只走 HTTPS，User-Agent 只含版本号。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
