@@ -64,6 +64,12 @@ native = native[:first] + '''    if executable == "/usr/bin/codesign" { return (
             + "\\targuments = {\\n" + argumentLines + "\\t}\\n" + pid
             + "\\tproperties = {\\n\\t\\tstate = running\\n\\t\\tpid = 456\\n\\t}\\n}\\n")
     case "bootstrap", "kickstart":
+        if fm.fileExists(atPath: fixture.appendingPathComponent("write-log").path) {
+            try "并发用户日志".write(to: logFile, atomically: true, encoding: .utf8)
+        }
+        if fm.fileExists(atPath: fixture.appendingPathComponent("fail-bootstrap").path) {
+            throw Failure("模拟注册失败")
+        }
         if (try? String(contentsOf: record, encoding: .utf8)) != "broken" {
             try "running".write(to: record, atomically: true, encoding: .utf8)
         }
@@ -108,7 +114,7 @@ def check(name, actual, expected):
     if not ok:
         failures.append(name)
 
-def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None):
+def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None, prime=True):
     root = Path(tempfile.mkdtemp(dir=work))
     home = root / 'home'
     support = home / 'Library/Application Support' / label
@@ -148,7 +154,8 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None):
     if verb == 'install':
         # 先模拟正常安装，取产品生成的字节，构造同版本配置。
         (root / 'job').unlink(missing_ok=True)
-        subprocess.run([probe, 'install'], env=env, check=True, capture_output=True, timeout=15)
+        if prime:
+            subprocess.run([probe, 'install'], env=env, check=True, capture_output=True, timeout=15)
         write(root / 'trace', '')
         if status:
             write(root / 'job', status)
@@ -289,4 +296,19 @@ for player, expected in [(False, 'third-party'), (True, 'com.netease.163music')]
     check('A15 唯一入口 ' + str(player), run('running', 'install',
           prepare=lambda *paths: only_recent(*paths, player=player), inspect=recent_result),
           (True, [expected], False, False))
+def failed_registration(root, home, support, agent, official, release, *, existing=False, concurrent=False):
+    write(root / 'fail-bootstrap', '')
+    if existing:
+        (home / 'Library/Logs/MeloLyrics').mkdir(parents=True)
+    if concurrent:
+        write(root / 'write-log', '')
+
+def log_directory_result(root, home, support, agent, official, result, actual):
+    logs = home / 'Library/Logs/MeloLyrics'
+    return (actual[0], logs.exists(), (logs / 'watch.log').is_file(), '模拟注册失败' in result.stderr)
+
+for args, exists, contains in [({}, False, False), ({'existing': True}, True, False), ({'concurrent': True}, True, True)]:
+    check('I28 安装失败后日志目录 ' + str(args), run('', 'install', prime=False,
+          prepare=lambda *paths: failed_registration(*paths, **args), inspect=log_directory_result),
+          (False, exists, contains, True))
 sys.exit(bool(failures))

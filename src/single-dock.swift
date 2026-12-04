@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。安装失败时回收本次创建的空日志目录。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。未固定时保留一个最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -282,14 +282,20 @@ func install() throws {
     let wantedHash = try signature(source), config = try makeAgent()
     if let type = try fileType(logs), type != .typeDirectory { throw Failure("日志目录类型无效：" + logs.path) }
     if let type = try fileType(logFile), type != .typeRegular { throw Failure("日志文件类型无效：" + logFile.path) }
-    try fm.createDirectory(at: logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let existed = fm.fileExists(atPath: installed.path)
     if existed && Bundle(url: installed)?.bundleIdentifier != launcherID { throw Failure("后台路径已由其他应用占用。") }
     let update = !existed || (try? signature(installed)) != wantedHash
     let stage = support.appendingPathComponent(".install-" + UUID().uuidString + ".app", isDirectory: true)
     var staged = false, changedApp = false, changedConfig = false, stopped = false, started = false
+    var createdLogInode: NSNumber?
     defer { if staged { try? fm.removeItem(at: stage) } }
     do {
+        try fm.createDirectory(at: logs.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if mkdir(logs.path, 0o700) == 0 {
+            createdLogInode = try fm.attributesOfItem(atPath: logs.path)[.systemFileNumber] as? NSNumber
+        } else if errno != EEXIST || (try? fileType(logs)) != .typeDirectory {
+            throw Failure("无法创建日志目录：" + logs.path)
+        }
         if update {
             staged = true
             try fm.copyItem(at: source, to: stage)
@@ -330,6 +336,15 @@ func install() throws {
         }
         if stopped { rollback.attempt("重新载入登录项") { try load() } }
         if let originalPin { rollback.attempt("恢复 Dock") { try setPin(originalPin) } }
+        if let createdLogInode {
+            rollback.attempt("回收空日志目录") {
+                guard try fileType(logs) == .typeDirectory,
+                      try fm.attributesOfItem(atPath: logs.path)[.systemFileNumber] as? NSNumber == createdLogInode else { return }
+                if rmdir(logs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+                    throw Failure(String(cString: strerror(errno)))
+                }
+            }
+        }
         throw rollback.result(error)
     }
     // 新包名的登录项接管后才移除旧副本。清理失败不影响已完成的安装。
