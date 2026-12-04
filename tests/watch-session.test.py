@@ -15,7 +15,7 @@ source = source.replace('import AppKit', 'import Foundation')
 source = source.replace('= Date()', '= Sim.now').replace('Date().timeIntervalSince', 'Sim.now.timeIntervalSince')
 source = source.replace('DispatchQueue.main.asyncAfter(deadline: .now() + 20)', 'Sim.after(20)')
 source = source.replace('Timer.scheduledTimer(withTimeInterval:', 'Sim.timer(withTimeInterval:')
-source = source.replace('DispatchQueue.main.async {', 'Sim.immediate {').replace('updateQueue.async {', 'Sim.immediate {')
+source = source.replace('DispatchQueue.main.async {', 'Sim.enqueue {').replace('updateQueue.async {', 'Sim.immediate {')
 start = source.index('        let domain = Updater.bundleID')
 end = source.index('\n    }', start)
 source = source[:start] + '        return Sim.auto' + source[end:]
@@ -37,6 +37,8 @@ update_cases = {
     'W11 manual-off': '', 'W12 first': '20', 'W13 six-hours': '20,21620',
     'W14 retry': '20,1820', 'W15 no-worker-exit': '1', 'W16 worker-exit': '1',
     'W17 busy-apply': '0', 'W18 timer-fallback': '1', 'W19 ready-on-boot': '1',
+    '21 reopened-before-apply': '0,1', '21 unrelated-exit': '0',
+    '21 duplicate-exit': '1', '21 still-has-worker': '0,1',
 }
 cases = {**session_cases, **(update_cases if '--updates' in sys.argv else {})}
 failed = 0

@@ -10,6 +10,9 @@ enum Sim {
     static var events: [Int: [() -> Void]] = [:]
     static var launches: [String] = []
     static var processes: [SimProcess] = []
+    static var main: [() -> Void] = []
+    static func enqueue(_ cb: @escaping () -> Void) { main.append(cb) }
+    static func drain() { while !main.isEmpty { main.removeFirst()() } }
     static func immediate(_ cb: () -> Void) { cb() }
     static func after(_ s: Int, _ cb: @escaping () -> Void) { events[time+s,default:[]].append(cb) }
     static func timer(withTimeInterval sec:Double, repeats:Bool, block:@escaping (Timer)->Void)->Timer {
@@ -22,6 +25,7 @@ enum Sim {
             time=n
             let work=events.removeValue(forKey:n)!
             for run in work { run() }
+            drain()
         }
         time=end
     }
@@ -40,6 +44,7 @@ final class NSRunningApplication {
 final class NSWorkspace {
     static let shared=NSWorkspace()
     static let didLaunchApplicationNotification=Notification.Name("didLaunch")
+    static let didTerminateApplicationNotification=Notification.Name("didTerminate")
     static let applicationUserInfoKey="application"
     let notificationCenter=NotificationCenter()
 }
@@ -63,16 +68,21 @@ final class SimProcess {
     func terminate(){finish("",0)}
 }
 final class Updater {
-    var checks:[Int]=[], applies=0, fails=false, ready=false
+    var checks:[Int]=[], applies=0, applyCalls=0, fails=false, ready=false
     func prepare(automatic:Bool) {}
     func check() throws {checks.append(Sim.time);if fails {throw NSError(domain:"fixture",code:1)}}
     func fail(_ e:Error){}
-    func apply() throws -> String? {if ready {applies+=1};return nil}
+    func apply() throws -> String? {applyCalls+=1;if ready {applies+=1;ready=false};return nil}
 }
 let mode=CommandLine.arguments[1],u=Updater(),a=NSRunningApplication(123),b=NSRunningApplication(456)
 private let watcher=Watcher(node:URL(fileURLWithPath:"/usr/bin/true"),script:"/fixture/apply-fonts.mjs",updater:u)
 func emit(_ a:NSRunningApplication){
     NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.didLaunchApplicationNotification,object:nil,userInfo:[NSWorkspace.applicationUserInfoKey:a])
+}
+func emitExit(_ app: NSRunningApplication) {
+    app.isTerminated = true
+    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didTerminateApplicationNotification,
+        object: nil, userInfo: [NSWorkspace.applicationUserInfoKey: app])
 }
 var outcome=""
 switch mode {
@@ -89,6 +99,7 @@ case "same-pid", "reopened", "reopened-reused", "failed-same", "success-same":
         mode == "failed-same" ? "" : "WATCHED_PID 123\nATTACHED_PID 123\n"
     Sim.processes[0].finish(output, mode == "failed-same" ? 1 : 0)
     emit(NSRunningApplication.apps[0])
+    Sim.drain()
     outcome=Sim.launches.joined(separator:",")
 case "cold","snapshot","impostor","other-path","terminated","old-repeat","switch","busy","early-fail","late":
     if mode=="snapshot"{ NSRunningApplication.apps=[a] }
@@ -104,6 +115,7 @@ case "cold","snapshot","impostor","other-path","terminated","old-repeat","switch
         Sim.processes[0].finish(mode=="switch" ? "WATCHED_PID 123\nATTACHED_PID 123\n":"",mode=="switch" ? 0:1)
     }
     if mode=="late"{Sim.processes[0].finish("WATCHED_PID 123\n",1);emit(a)}
+    Sim.drain()
     outcome=Sim.launches.joined(separator:",")
 case "manual-off","first","six-hours","retry":
     Sim.auto=mode != "manual-off";u.fails=mode=="retry";watcher.start()
@@ -113,15 +125,43 @@ case "no-worker-exit","worker-exit","busy-apply","timer-fallback","ready-on-boot
     Sim.auto=mode=="busy-apply";u.ready=true
     if mode != "ready-on-boot"{NSRunningApplication.apps=[a]}
     watcher.start()
-    if mode=="no-worker-exit" || mode=="timer-fallback"{Sim.processes[0].finish("",0)}
+    if mode=="no-worker-exit" || mode=="timer-fallback" {
+        Sim.processes[0].finish("",0)
+        Sim.drain()
+    }
     if mode != "busy-apply" && mode != "ready-on-boot" {
         NSRunningApplication.apps=[]
-        NSWorkspace.shared.notificationCenter.post(name:Notification.Name("didTerminate"),object:nil,userInfo:[NSWorkspace.applicationUserInfoKey:a])
+        if mode != "timer-fallback" { emitExit(a) }
     }
     if mode=="worker-exit"{Sim.processes[0].finish("WATCHED_PID 123\n",0)}
     if mode=="busy-apply"{Sim.advance(20)}
     if mode=="timer-fallback"{Sim.advance(1800)}
+    Sim.drain()
     outcome=String(u.applies)
+case "reopened-before-apply", "unrelated-exit", "duplicate-exit", "still-has-worker":
+    Sim.auto = false
+    NSRunningApplication.apps = [a]
+    watcher.start()
+    Sim.drain()
+    u.ready = true
+    if mode != "still-has-worker" { Sim.processes[0].finish("", 0); Sim.drain() }
+    NSRunningApplication.apps = []
+    if mode == "unrelated-exit" { a.bundleIdentifier = "fixture.other" }
+    emitExit(a)
+    if mode == "duplicate-exit" { emitExit(a) }
+    if mode == "reopened-before-apply" {
+        NSRunningApplication.apps = [b]
+        emit(b)
+    }
+    Sim.drain()
+    outcome = String(mode == "duplicate-exit" || mode == "unrelated-exit" ? u.applyCalls : u.applies)
+    if mode == "reopened-before-apply" || mode == "still-has-worker" {
+        NSRunningApplication.apps = []
+        if mode == "reopened-before-apply" { emitExit(b) }
+        Sim.processes.last!.finish("", 0)
+        Sim.drain()
+        outcome += "," + String(u.applies)
+    }
 default:fatalError(mode)
 }
 print("RESULT="+outcome)

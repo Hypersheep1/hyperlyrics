@@ -1,7 +1,7 @@
 /**
- * [INPUT]: NSWorkspace 提供启动事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
+ * [INPUT]: NSWorkspace 提供启动和退出事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
  * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
- *           每 6 小时检查一次更新，收到 SIGUSR1 时立即检查。网易云与字体脚本都退出后替换后台副本，再以新版重新执行自己。
+ *           每 6 小时检查一次更新，收到 SIGUSR1 时立即检查。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
  * [POS]: 登录项空闲时等候事件。监听器按派发时的 PID 和启动时间去重。只有接管成功的重开会话能替换该身份。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -42,7 +42,8 @@ private final class Watcher {
     private let started = Date()
     private var attempted: Session?
     private var worker: Process?
-    private var launchObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    private var applyScheduled = false
     private var exitSignals: [DispatchSourceSignal] = []
     private let updater: Updater?
     private let updateQueue = DispatchQueue(label: "io.github.hypersheep1.hyperlyrics.update")
@@ -55,24 +56,34 @@ private final class Watcher {
         self.updater = updater
     }
 
-    private func matches(_ app: NSRunningApplication) -> Bool {
-        !app.isTerminated && app.processIdentifier > 0 && app.bundleIdentifier == bundleID
+    private func isOfficial(_ app: NSRunningApplication) -> Bool {
+        app.processIdentifier > 0 && app.bundleIdentifier == bundleID
             && app.bundleURL?.resolvingSymlinksInPath().path == player.path
     }
 
     private func current() -> NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first(where: matches)
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first { !$0.isTerminated && isOfficial($0) }
     }
 
     func start() {
         let events = NSWorkspace.shared.notificationCenter
-        launchObserver = events.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
+        let launch = events.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
                                            object: nil, queue: .main) { [self] event in
             guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  matches(app) else { return }
+                  !app.isTerminated, isOfficial(app) else { return }
             consider(app)
         }
-        if updater != nil { startUpdates() }
+        observers.append(launch)
+        if updater != nil {
+            let termination = events.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
+                                                  object: nil, queue: .main) { [self] event in
+                guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      isOfficial(app) else { return }
+                requestApply()
+            }
+            observers.append(termination)
+            startUpdates()
+        }
         for signum in [SIGTERM, SIGINT] {
             signal(signum, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: signum, queue: .main)
@@ -84,6 +95,7 @@ private final class Watcher {
             exitSignals.append(source)
         }
         if let app = current() { consider(app, snapshot: true) }
+        requestApply()
     }
 
     private func consider(_ app: NSRunningApplication, snapshot: Bool = false) {
@@ -102,7 +114,7 @@ private final class Watcher {
             DispatchQueue.main.async { [self] in
                 guard worker === finished else { return }
                 worker = nil
-                guard let app = current() else { applyUpdateIfIdle(); return }
+                guard let app = current() else { requestApply(); return }
                 let currentSession = Session(app)
                 // 同一 PID 被复用时仍须派发。重开成功须同时核对 PID 与启动时间。
                 if currentSession != session, currentSession.pid != session.pid,
@@ -141,7 +153,7 @@ private final class Watcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [self] in checkForUpdates(manual: false) }
         updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [self] _ in
             checkForUpdates(manual: false)
-            applyUpdateIfIdle()
+            requestApply()
         }
         // 字体脚本在用户点按「更多」菜单的版本行时发送 SIGUSR1。
         signal(SIGUSR1, SIG_IGN)
@@ -169,8 +181,17 @@ private final class Watcher {
             DispatchQueue.main.async { [self] in
                 checking = false
                 lastCheckFailed = failed
-                applyUpdateIfIdle()
+                requestApply()
             }
+        }
+    }
+
+    private func requestApply() {
+        guard updater != nil, !applyScheduled else { return }
+        applyScheduled = true
+        DispatchQueue.main.async { [self] in
+            applyScheduled = false
+            applyUpdateIfIdle()
         }
     }
 
