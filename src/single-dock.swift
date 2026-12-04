@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
  *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -423,6 +423,10 @@ func main() throws {
         }
         guard let args = try parse(config)["ProgramArguments"] as? [String], args.count == 3, args[0] == watcher.path, NodeRuntime.usable(args[1])
         else { throw Failure("登录项中的 Node.js 路径或版本已失效，请重新运行 Install.command。") }
+        guard args[2] == client.path, try fileType(client) == .typeRegular,
+              fm.isReadableFile(atPath: client.path) else {
+            throw Failure("登录项中的字体脚本路径无效或不可读，请重新运行 Install.command。")
+        }
         let dockIndex = try checkPin(official)
         if dockIndex != nil, try recentTiles().contains(where: isPlayerTile) { throw Failure("Dock 最近项目仍有重复的网易云入口。") }
         print(dockIndex.map { "单图标模式已启用，Dock 第 \($0 + 1) 项。" } ?? "单图标模式已启用，网易云未固定在 Dock。")

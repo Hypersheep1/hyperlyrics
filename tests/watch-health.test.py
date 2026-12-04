@@ -113,6 +113,7 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None):
     for app, bundle_id in [(release, label), (installed, label), (official, 'com.netease.163music')]:
         write(app / 'Contents/Info.plist', plistlib.dumps({'CFBundleIdentifier': bundle_id}).decode())
     write(release / 'Contents/MacOS/watch-player', '', True)
+    write(installed / 'Contents/Resources/apply-fonts.mjs', '')
     node = home / '.local/bin/node'
     write(node, '#!/bin/sh\nif [ "$1" = -v ]; then echo v22.0.0; else echo node > "$WATCH_FIXTURE/finder"; fi\n', True)
     owner = support / 'HyperLyrics.app' if legacy else installed
@@ -229,4 +230,18 @@ for args, retained in [
           (True, ['bootout'], False, '用户日志', retained))
 check('A04 未知身份仍保留任务', run('foreign', 'remove', prepare=rotated_log, inspect=log_result),
       (False, [], True, '用户日志', ['MeloLyrics/watch.log']))
+def bad_client(root, home, support, agent, official, release, *, case):
+    record = plistlib.loads(agent.read_bytes())
+    client = Path(record['ProgramArguments'][2])
+    if case == 'wrong':
+        record['ProgramArguments'][2] = str(client.with_name('other.mjs'))
+        agent.write_bytes(plistlib.dumps(record))
+    elif case == 'missing':
+        client.unlink()
+    else:
+        client.chmod(0)
+
+for case in ['wrong', 'missing', 'unreadable']:
+    check('I05 校验客户端 ' + case, run('running', 'verify',
+          prepare=lambda *paths: bad_client(*paths, case=case)), (False, []))
 sys.exit(bool(failures))
