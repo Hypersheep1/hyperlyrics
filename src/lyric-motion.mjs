@@ -1,6 +1,6 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
- * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
+ * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。
  * [POS]: 播放页按帧绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -91,8 +91,9 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   const normalize = s => s.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu,'');
   const creditLabel=/^\s*(?:作[词詞曲]|[词詞]曲|[编編][曲词詞]|制作人?|制作团队|制作统筹|混音(?:工程师)?|母带(?:工程师)?|录音(?:工程师)?|监制|出品人|演唱|人声|vocal(?:s)?|lyrics(?:\s+by)?|written\s+by|compos(?:er|ed\s+by)|produc(?:er|ed\s+by)|arrang(?:er|ed\s+by)|mixed\s+by|mastered\s+by)\s*[:：]/i;
   let creditText=new Set(), timedLines=new Map();
-  let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, bridging = false;
+  let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, resumedAt = 0, running = false;
   let row, overlay, paintWords, lastCheck = -Infinity, pendingSeek;
+  const isPlaying=state=>state?.playingState===2 && !state.isLoadingFirst && !state.restoreResource;
   function clearWords() {
     const paragraph=overlay?.parentElement;
     if(paragraph) {
@@ -108,7 +109,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     cancelReturn();
     manualUntil=0;
     clock = NaN;
-    bridging = false;
+    running = false;
     releaseSeek();
     controller?.abort();
     clearWords();
@@ -132,9 +133,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     subscription?.unsubscribe();
     subscription = store = null;
     clockNode = node;
-    // 收起、展开播放页时网易云重建歌词面板，新订阅要到下一次推送才有数值。
-    // 同一首歌内沿用上次读数并按流逝时间外推，避免选中行跳回首行。换歌时由 changeTrack 清空。
-    bridging = Number.isFinite(clock);
+    // 重建面板后保留同曲读数，等待新订阅推送。
     if (!node) return;
     for(let f=host.fiber(node);f;f=f.return) {
       const p=f.memoizedProps;
@@ -149,7 +148,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
               if (value?.current == null || !Number.isFinite(seconds)) return;
               clock=seconds*1000;
               sample=performance.now();
-              bridging=false;
+              running=isPlaying(store?.getState().playing);
             });
           }
         }
@@ -710,8 +709,10 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     return true;
   }
   function mediaPosition(now,state) {
-    const running=state?.playingState===2;
-    const advance=running?Math.max(0,Math.min(now-sample,bridging?Infinity:1000))*(state.playingSpeed||1):0;
+    const playing=isPlaying(state);
+    if(playing && !running) resumedAt=performance.now();
+    running=playing;
+    const advance=running?Math.max(0,Math.min(now-Math.max(sample,resumedAt),1000))*(state.playingSpeed||1):0;
     let position=clock+advance+(state?.freeTrialInfo?.start||0)*1000;
     const slider=range?.valueAsNumber*1000;
     if(Number.isFinite(slider) && (!Number.isFinite(position)||Math.abs(position-slider)>(running?1250:180))) {
@@ -736,11 +737,11 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     const snapshot = store?.getState(), playing = snapshot?.playing;
     if (!playing) return;
     const id = String(playing.resourceTrackId || '');
-    const fromRange = !subscription || !Number.isFinite(clock);
+    const fromRange = !Number.isFinite(clock);
     const step = Number(range?.step) || Number(range?.max) / 1000;
     return { track:id, position:fromRange ? range?.valueAsNumber * 1000 : positionAt(now,playing),
       rangeStep:fromRange && step > 0 ? step * 1000 : 0, speed:playing.playingSpeed || 1,
-      playing:playing.playingState === 2 && !playing.isLoadingFirst && !playing.restoreResource,
+      playing:isPlaying(playing),
       feature:snapshot.playingList?.resourcedownBeat?.[id] };
   };
   let layout, idleTimer, shown=true;
