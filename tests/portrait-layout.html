@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 播放页、封面工厂、歌词渲染器及播放页样式。
-  [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。原版保留宿主队列位移、标签属性与键盘行为。验证定制队列接管焦点。
+  [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。原版保留宿主队列位移、标签属性与键盘行为。验证定制队列接管焦点与极矮视口的队列高度。
   [POS]: 在四种独立视口内渲染歌曲页并往返原版布局。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -134,6 +134,24 @@ async function verify(width, height) {
     select.value='original';
     select.onchange();
     check(replacement.style.translate==='' && hit(replacement),'无内联位移的原生按钮未归位');
+
+    if(width===360) {
+      frame.height=96;
+      select.value='wide';
+      select.onchange();
+      doc.body.classList.add('vinyl-mode');
+      const sheet=doc.createElement('div');
+      sheet.className='SideSheetWrapper_short';
+      sheet.innerHTML='<div class="cmd-sidesheet-inner" style="position:fixed;overflow:hidden"><div id="page_pc_playlist" style="height:180px"></div></div>';
+      doc.body.append(sheet);
+      // 等待 110 毫秒缩放停稳，再检查真实位置和 CSS 计算结果。
+      const layoutDeadline=win.performance.now()+800;
+      const heightValue=()=>parseFloat(doc.body.style.getPropertyValue('--hl-queue-height'));
+      while(win.performance.now()<layoutDeadline && !(win.innerHeight===96 && heightValue()<=0)) await paint();
+      check(rect('.hl-view-controls').top-12<rect('.TrackDisplayContainer_test').top,'M7 未构造队列底部高于顶部的几何');
+      const panelHeight=sheet.firstChild.getBoundingClientRect().height;
+      check(heightValue()===0 && panelHeight===0,'M7 极矮视口的队列高度为 '+heightValue()+'，面板实际高度 '+panelHeight);
+    }
   } finally { frame.remove(); }
 }
 
