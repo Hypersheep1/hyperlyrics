@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 已运行的官方网易云回环调试端口。host.mjs 提供 DOM 与 React 状态入口。
- * [OUTPUT]: JSON 记录版本、逐格断言、闲置干扰、原生窗口与视口读数。
+ * [OUTPUT]: JSON 记录覆盖状态、逐格断言、闲置干扰、原生窗口与视口读数。
  * [POS]: 独占巡检入口。仅在前台页发起操作。异常后核对原生窗口与页面初态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -328,6 +328,14 @@ async function until(read, done, label) {
 const restoredFields = ['view', 'lyricsKey', 'hostMode', 'collapsed', 'menuOpen', 'reducedMotion', 'domFullscreen', 'viewport'];
 const compare = (initial, after) => restoredFields.filter(key => !isDeepStrictEqual(initial[key], after[key]));
 
+export function smokeStatus({ cases, finalError, differences }, aborted = false) {
+  if (aborted || finalError || differences?.length ||
+      cases.some(result => result.status === 'failed' || result.pageErrors?.length)) return 'failed';
+  const passed = cases.filter(result => result.status === 'passed').length;
+  if (!passed) return 'skipped';
+  return passed === cases.length ? 'passed' : 'partial';
+}
+
 export async function inspect(session, versions = {}, interrupted = () => false) {
   const { command, page, errors, engine, targetId } = session;
   const report = { versions: { ...versions, engine }, cases: [] };
@@ -596,8 +604,7 @@ export async function inspect(session, versions = {}, interrupted = () => false)
     report.differences = compare(initial, report.final.page);
     if (!isDeepStrictEqual(bounds, report.final.window)) report.differences.push('window');
   } catch (error) { report.finalError = reason(error); }
-  report.status = interrupted() || dirty || report.finalError || report.differences?.length ||
-    report.cases.some(result => result.status === 'failed' || result.pageErrors?.length) ? 'failed' : 'passed';
+  report.status = smokeStatus(report, interrupted() || dirty);
   return report;
 }
 
