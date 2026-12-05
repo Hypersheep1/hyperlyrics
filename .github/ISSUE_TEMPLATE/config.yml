@@ -1,0 +1,10 @@
+# [POS]: Issue 入口配置。关闭空白 Issue，安全问题引导到私密报告。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题
+    url: https://github.com/Hypersheep1/melolyrics/security/advisories/new
+    about: 请私密报告，不要公开提交。见 SECURITY.md。
+  - name: 安装与使用说明
+    url: https://github.com/Hypersheep1/melolyrics#安装
+    about: 安装、放行 .command、升级和卸载的步骤。
