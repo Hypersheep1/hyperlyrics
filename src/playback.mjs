@@ -1,7 +1,7 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。封面工厂同步图片与动画。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
  * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页的当前分页层移动，星标和音量与网易云同步。巡检回读宿主音量并补回缺失的模式按钮。
- *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择。迟到的侧栏先遵守关闭意图，队列气泡指向队列键。极矮窗口压缩队列高度至零。
+ *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择。迟到的侧栏先遵守关闭意图。请求期间标记唯一新挂载的空壳。队列气泡指向队列键。极矮窗口压缩队列高度至零。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
  *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
@@ -25,6 +25,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
   }
   const layoutSelector = host.layout;
   const queueButton = '[data-testid="tid_playbar_playlist_btn"]';
+  const emptyQueueShell = '.cmd-sidesheet-right:has(> .cmd-sidesheet-inner[role="dialog"] > .cmd-sidesheet-content:only-child > .cmd-sidesheet-body:only-child:empty)';
   const style = document.createElement('style');
   style.id = 'hl-playback-style';
   style.dataset.controlsVersion = controlsVersion;
@@ -375,8 +376,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     state.unsubscribe=store.subscribe(refresh);refresh();
   }
   // ============ 玻璃视图键 ============
-  // 队列键开关网易云播放列表侧栏，歌词键开关歌词栏。侧栏打开时队列键高亮。
-  let queueRequest,openingQueue=false,closingSheet,queueTimeout;
+  let queueRequest,openingQueue=false,closingSheet,queueTimeout,previousShells,openingShell;
   const queueSheet=()=>document.getElementById('page_pc_playlist');
   const shownQueue=sheet=>Boolean(sheet && sheet!==closingSheet && !sheet.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
   const queueOpen=()=>queueRequest?.open ?? shownQueue(queueSheet());
@@ -389,7 +389,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
   }
   function finishQueueRequest() {
     clearTimeout(queueTimeout);
-    queueRequest=null;openingQueue=false;closingSheet=null;
+    queueRequest=closingSheet=previousShells=null;openingQueue=false;
     document.body.removeAttribute('data-hl-queue-pending');
   }
   function syncQueueRequest() {
@@ -402,6 +402,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       if(shown) finishQueueRequest();
       else if(!sheet && !openingQueue) {
         openingQueue=true;
+        previousShells=queueRequest.button && new WeakSet(document.querySelectorAll('.cmd-sidesheet-right'));
         queueRequest.button?.click();
       }
     } else if(!sheet && !openingQueue) finishQueueRequest();
@@ -705,7 +706,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
         preferred = select.value;
         try { localStorage.setItem('hl-playback-layout',preferred); } catch {}
         if(preferred==='original') {
-          finishQueueRequest();
+          finishQueueRequest();openingShell?.removeAttribute('data-hl-queue-shell');openingShell=null;
           document.body.removeAttribute('data-hl-queue-frame');
           for(const key of ['left','top','width','height']) document.body.style.removeProperty('--hl-queue-'+key);
         }
@@ -753,6 +754,14 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
   }
   let scheduled = false;
   const observer = new MutationObserver(records => {
+    if (openingShell && (!openingShell.isConnected || !openingShell.matches(emptyQueueShell) || preferred==='original')) {
+      openingShell.removeAttribute('data-hl-queue-shell');openingShell=null;
+    }
+    if (openingQueue && previousShells && !openingShell && records.some(record=>record.type==='childList')) {
+      const next=[...document.querySelectorAll(emptyQueueShell)].filter(shell=>!previousShells.has(shell));
+      if(next.length===1) {openingShell=next[0];openingShell.setAttribute('data-hl-queue-shell','');}
+      if(next.length) previousShells=null;
+    }
     if (scheduled || !records.some(r => r.type === 'attributes' ? (r.target.matches(host.cover) || r.target.matches('.page-footer #page_pc_mini_bar')) :
       [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1 &&
         (n.matches(layoutSelector + ',.tab-group,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist,'+queueButton) ||
