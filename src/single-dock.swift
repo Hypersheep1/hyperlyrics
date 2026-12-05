@@ -1,8 +1,8 @@
 /**
  * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node 与签名。回滚保留原始错误。remove 清理部署、自动更新暂存目录及专用日志，保留专用 Node 运行环境。
- * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
- *        官方路径与 Dock 路径按磁盘上的大小写比较，兼容 App Store 新装的 NeteaseMusic.app。
+ * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。安装失败时回收本次创建的空日志目录。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
+ * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。未固定时保留一个最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
+ *        official-path 供安装和 Finder 查询唯一的官方宿主。Dock 沿用该路径。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import Foundation
@@ -16,9 +16,10 @@ let label = "io.github.hypersheep1.hyperlyrics.watch"
 let launcherID = "io.github.hypersheep1.hyperlyrics"
 let legacyID = "local.netease.sf-pro-launcher"
 let legacyLabel = "local.netease.sf-pro-watch"
-let officialID = "com.netease.163music"
-// 宗卷不区分大小写。App Store 新装的目录是 NeteaseMusic.app。官方路径与 Dock 路径都还原成磁盘拼写后再比较。
-let official = URL(fileURLWithPath: "/Applications/NetEaseMusic.app", isDirectory: true).resolvingSymlinksInPath()
+let officialID = OfficialPlayer.bundleID
+let applications = OfficialPlayer.applications
+let selectedOfficial = OfficialPlayer.find(in: applications)
+let official = selectedOfficial ?? OfficialPlayer.candidates(in: applications)[0]
 let source = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.resolvingSymlinksInPath()
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let home = fm.homeDirectoryForCurrentUser
@@ -91,7 +92,46 @@ func makeAgent() throws -> Data {
                           "StandardOutPath":logFile.path, "StandardErrorPath":logFile.path, "LimitLoadToSessionType":"Aqua",
                           "RunAtLoad":true, "KeepAlive":["SuccessfulExit":false], "ThrottleInterval":10] as Plist)
 }
-func loaded() throws -> Bool { try run("/bin/launchctl", ["print", job], check: false).0 == 0 }
+enum WatchJob {
+    case unregistered, foreign, starting, stopped, running
+}
+
+func watchJob(config: Data?, service: String = job, configPath: URL = agent) throws -> WatchJob {
+    let (status, output) = try run("/bin/launchctl", ["print", service], check: false)
+    let name = service.split(separator: "/").last ?? ""
+    let lines = output.split(separator: "\n")
+    if status != 0 {
+        if lines.contains(where: { $0.hasPrefix("Could not find service \"\(name)\" in domain ") }) {
+            return .unregistered
+        }
+        throw Failure("无法确认登录项注册状态。\n" + output)
+    }
+    guard let config, let expected = try parse(config)["ProgramArguments"] as? [String] else {
+        return .foreign
+    }
+    guard lines.contains(Substring("\tpath = " + configPath.path)),
+          let start = lines.firstIndex(of: "\targuments = {") else { return .foreign }
+    let arguments = lines.dropFirst(start + 1).prefix { $0.hasPrefix("\t\t") }.map { String($0.dropFirst(2)) }
+    guard arguments == expected else { return .foreign }
+    if lines.contains("\tstate = running"),
+       let pid = lines.first(where: { $0.hasPrefix("\tpid = ") }),
+       let value = Int32(pid.dropFirst("\tpid = ".count)), value > 0 {
+        return .running
+    }
+    return lines.contains("\tstate = not running") ? .stopped : .starting
+}
+
+func waitForWatchJob(config: Data) throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
+    repeat {
+        let status = try watchJob(config: config)
+        if status == .running { return }
+        if status == .foreign { break }
+        Thread.sleep(forTimeInterval: 0.1)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    throw Failure("登录项未进入运行状态。")
+}
+
 func unload() throws { try run("/bin/launchctl", ["bootout", job]) }
 func load() throws { try run("/bin/launchctl", ["bootstrap", gui, agent.path]) }
 
@@ -118,14 +158,35 @@ func isPlayerTile(_ tile: Plist) -> Bool {
     guard let path = tileURL(tile)?.path else { return false }
     return [official.path, source.path, installed.path, previousInstalled.path].contains(path)
 }
-@discardableResult
-func cleanRecentTiles() throws -> Bool {
-    let original = try recentTiles(), kept = original.filter { !isPlayerTile($0) }
-    guard kept.count != original.count else { return false }
+func deduplicatedRecent(_ list: [Plist], pinned: Bool) -> [Plist] {
+    let playerIndices = list.indices.filter { isPlayerTile(list[$0]) }
+    let retained = pinned ? nil : playerIndices.first {
+        dataOf(list[$0])["bundle-identifier"] as? String == officialID || tileURL(list[$0])?.path == official.path
+    } ?? playerIndices.first
+    return list.indices.filter { $0 == retained || !isPlayerTile(list[$0]) }.map { list[$0] }
+}
+func refreshAfterCleaningRecent(pinChanged: Bool, pinned: Bool = true) throws {
+    let original = try recentTiles(), kept = deduplicatedRecent(original, pinned: pinned)
+    if kept.count == original.count {
+        if pinChanged { try refreshDock() }
+        return
+    }
     guard (try recentTiles() as NSArray).isEqual(original as NSArray) else { throw Failure("最近项目已变更，请重试。") }
     CFPreferencesSetAppValue(recentKey, kept as CFPropertyList, dockDomain)
-    guard (try recentTiles() as NSArray).isEqual(kept as NSArray) else { throw Failure("写入 Dock 最近项目失败。") }
-    return true
+    do {
+        guard (try recentTiles() as NSArray).isEqual(kept as NSArray) else { throw Failure("写入 Dock 最近项目失败。") }
+        try refreshDock()
+    } catch {
+        var rollback = Rollback()
+        rollback.attempt("恢复 Dock 最近项目") {
+            let current = try recentTiles() as NSArray
+            if current.isEqual(original as NSArray) { return }
+            guard current.isEqual(kept as NSArray) else { throw Failure("最近项目已由其他操作变更，已保留。") }
+            CFPreferencesSetAppValue(recentKey, original as CFPropertyList, dockDomain)
+            guard (try recentTiles() as NSArray).isEqual(original as NSArray) else { throw Failure("写回 Dock 最近项目失败。") }
+        }
+        throw rollback.result(error)
+    }
 }
 func refreshDock() throws { try run("/usr/bin/killall", ["-TERM", "-u", NSUserName(), "Dock"]) }
 func slot(in tiles: [Plist], includingLegacy: Bool = false) throws -> Int? {
@@ -162,9 +223,12 @@ func checkPin(_ target: URL, includingLegacy: Bool = false) throws -> Int? {
 func setPin(_ target: URL, removeRecentDuplicates: Bool = false, includingLegacy: Bool = false) throws {
     var list = try pins()
     let before = list
-    guard let index = try slot(in: list, includingLegacy: includingLegacy) else { return }
+    guard let index = try slot(in: list, includingLegacy: includingLegacy) else {
+        if removeRecentDuplicates { try refreshAfterCleaningRecent(pinChanged: false, pinned: false) }
+        return
+    }
     if (try? checkPin(target, includingLegacy: includingLegacy)) == index {
-        if removeRecentDuplicates, try cleanRecentTiles() { try refreshDock() }
+        if removeRecentDuplicates { try refreshAfterCleaningRecent(pinChanged: false) }
         return
     }
     var data = dataOf(list[index])
@@ -181,8 +245,8 @@ func setPin(_ target: URL, removeRecentDuplicates: Bool = false, includingLegacy
     let now = try pins()
     guard now.count == before.count, before.indices.allSatisfy({ $0 == index || (now[$0] as NSDictionary).isEqual(before[$0] as NSDictionary) })
     else { throw Failure("Dock 的其他固定项目已变更。") }
-    if removeRecentDuplicates { try cleanRecentTiles() }
-    try refreshDock()
+    if removeRecentDuplicates { try refreshAfterCleaningRecent(pinChanged: true) }
+    else { try refreshDock() }
 }
 
 func signature(_ app: URL) throws -> String {
@@ -210,22 +274,29 @@ struct Rollback {
 func install() throws {
     let originalList = try pins(), originalIndex = try slot(in: originalList)
     let originalPin = originalIndex.flatMap { tileURL(originalList[$0]) }
-    let oldAgent = try existingAgent(), wasLoaded = try loaded()
-    guard !wasLoaded || oldAgent != nil else { throw Failure("同名后台任务已由其他配置注册。") }
-    guard Bundle(url: source)?.bundleIdentifier == launcherID, Bundle(url: official)?.bundleIdentifier == officialID,
+    let oldAgent = try existingAgent(), previousJob = try watchJob(config: oldAgent)
+    guard previousJob != .foreign else { throw Failure("同名后台任务已由其他配置注册。") }
+    let wasLoaded = previousJob != .unregistered
+    guard Bundle(url: source)?.bundleIdentifier == launcherID, selectedOfficial != nil,
           fm.isExecutableFile(atPath: source.appendingPathComponent("Contents/MacOS/watch-player").path),
           source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 安装，并检查官方网易云是否位于应用程序目录。") }
     let wantedHash = try signature(source), config = try makeAgent()
     if let type = try fileType(logs), type != .typeDirectory { throw Failure("日志目录类型无效：" + logs.path) }
     if let type = try fileType(logFile), type != .typeRegular { throw Failure("日志文件类型无效：" + logFile.path) }
-    try fm.createDirectory(at: logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let existed = fm.fileExists(atPath: installed.path)
     if existed && Bundle(url: installed)?.bundleIdentifier != launcherID { throw Failure("后台路径已由其他应用占用。") }
     let update = !existed || (try? signature(installed)) != wantedHash
     let stage = support.appendingPathComponent(".install-" + UUID().uuidString + ".app", isDirectory: true)
     var staged = false, changedApp = false, changedConfig = false, stopped = false, started = false
+    var createdLogInode: NSNumber?
     defer { if staged { try? fm.removeItem(at: stage) } }
     do {
+        try fm.createDirectory(at: logs.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if mkdir(logs.path, 0o700) == 0 {
+            createdLogInode = try fm.attributesOfItem(atPath: logs.path)[.systemFileNumber] as? NSNumber
+        } else if errno != EEXIST || (try? fileType(logs)) != .typeDirectory {
+            throw Failure("无法创建日志目录：" + logs.path)
+        }
         if update {
             staged = true
             try fm.copyItem(at: source, to: stage)
@@ -242,7 +313,10 @@ func install() throws {
             changedConfig = true
         }
         if !wasLoaded || stopped { try load(); started = true }
-        guard try loaded() else { throw Failure("登录项未启动。") }
+        if wasLoaded, !stopped, previousJob == .stopped, try watchJob(config: config) == .stopped {
+            try run("/bin/launchctl", ["kickstart", job])
+        }
+        try waitForWatchJob(config: config)
         try setPin(official, removeRecentDuplicates: true)
     } catch {
         var rollback = Rollback()
@@ -263,6 +337,15 @@ func install() throws {
         }
         if stopped { rollback.attempt("重新载入登录项") { try load() } }
         if let originalPin { rollback.attempt("恢复 Dock") { try setPin(originalPin) } }
+        if let createdLogInode {
+            rollback.attempt("回收空日志目录") {
+                guard try fileType(logs) == .typeDirectory,
+                      try fm.attributesOfItem(atPath: logs.path)[.systemFileNumber] as? NSNumber == createdLogInode else { return }
+                if rmdir(logs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+                    throw Failure(String(cString: strerror(errno)))
+                }
+            }
+        }
         throw rollback.result(error)
     }
     // 新包名的登录项接管后才移除旧副本。清理失败不影响已完成的安装。
@@ -273,24 +356,43 @@ func retirePrevious() throws {
     if try fileType(previousInstalled) == .typeDirectory, Bundle(url: previousInstalled)?.bundleIdentifier == launcherID {
         try fm.removeItem(at: previousInstalled)
     }
-    let previousLog = previousLogs.appendingPathComponent("watch.log")
-    if try fileType(previousLog) == .typeRegular { try fm.removeItem(at: previousLog) }
-    if rmdir(previousLogs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
-        throw Failure("清理目录失败：" + previousLogs.path + " " + String(cString: strerror(errno)))
+    try removeLogs(in: previousLogs)
+}
+
+func removeLogs(in directory: URL) throws {
+    guard let type = try fileType(directory) else { return }
+    guard type == .typeDirectory else {
+        print("已保留异常日志目录：" + directory.path)
+        return
+    }
+    let log = directory.appendingPathComponent("watch.log")
+    if let type = try fileType(log) {
+        if type == .typeRegular { try fm.removeItem(at: log) }
+        else { print("已保留非普通日志：" + log.path) }
+    }
+    // 仅删除空目录，保留其他日志。
+    if rmdir(directory.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+        throw Failure("清理目录失败：" + directory.path + " " + String(cString: strerror(errno)))
     }
 }
-func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
-    let list = try pins(), index = try slot(in: list, includingLegacy: includingLegacy)
-    let originalPin = index.flatMap { tileURL(list[$0]) }
-    let config = try existingAgent(), active = try loaded()
-    guard !active || config != nil else { throw Failure("同名后台任务由其他配置注册。") }
+func uninstall(pin target: URL?, includingLegacy: Bool = false) throws {
+    let originalPin: URL?
+    if target != nil {
+        let list = try pins()
+        originalPin = try slot(in: list, includingLegacy: includingLegacy).flatMap { tileURL(list[$0]) }
+    } else {
+        originalPin = nil
+    }
+    let config = try existingAgent(), status = try watchJob(config: config)
+    guard status != .foreign else { throw Failure("同名后台任务由其他配置注册。") }
+    let active = status != .unregistered
     do {
-        try setPin(target, includingLegacy: includingLegacy)
+        if let target { try setPin(target, includingLegacy: includingLegacy) }
         if active { try unload() }
         if config != nil { try fm.removeItem(at: agent) }
     } catch {
         var rollback = Rollback()
-        if active { rollback.attempt("重新载入登录项") { if try !loaded() { try load() } } }
+        if active { rollback.attempt("重新载入登录项") { if try watchJob(config: config) == .unregistered { try load() } } }
         if let originalPin { rollback.attempt("恢复 Dock") { try setPin(originalPin, includingLegacy: includingLegacy) } }
         throw rollback.result(error)
     }
@@ -299,21 +401,19 @@ func uninstall(pin target: URL, includingLegacy: Bool = false) throws {
 func deployedFiles() throws -> [URL] {
     let updates = support.appendingPathComponent("update")
     var files: [URL] = []
-    for (url, type) in [(installed, FileAttributeType.typeDirectory), (updates, .typeDirectory),
-                        (logs, .typeDirectory), (logFile, .typeRegular)] {
+    for url in [installed, updates] {
         guard let actual = try fileType(url) else { continue }
-        guard actual == type else {
+        guard actual == .typeDirectory else {
             throw Failure("部署路径的文件类型已改变，已保留：" + url.path)
         }
         if url == installed, Bundle(url: url)?.bundleIdentifier != launcherID {
             throw Failure("后台路径已由其他应用占用。")
         }
-        // 后台副本和 watch-player 的更新暂存目录整体移除。其余目录只在清空后由 rmdir 收尾。
-        if url == installed || url == updates || type == .typeRegular { files.append(url) }
+        files.append(url)
     }
     return files
 }
-func removeLegacyRelease() throws {
+func removeLegacyRelease(pin target: URL?) throws {
     let directory = home.appendingPathComponent("Library/Application Support/" + legacyID)
     let app = directory.appendingPathComponent("网易云音乐（SF Pro）.app")
     let plist = home.appendingPathComponent("Library/LaunchAgents/" + legacyLabel + ".plist")
@@ -322,7 +422,7 @@ func removeLegacyRelease() throws {
     let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
     if descriptor < 0 {
         guard errno == ENOENT, try fileType(plist) == nil,
-              try run("/bin/launchctl", ["print", oldJob], check: false).0 != 0 else { throw ambiguous }
+              try watchJob(config: nil, service: oldJob, configPath: plist) == .unregistered else { throw ambiguous }
         return
     }
     defer { close(descriptor) }
@@ -336,33 +436,48 @@ func removeLegacyRelease() throws {
         print("已保留独立的「网易云音乐（SF Pro）」启动器。")
         return
     }
-    let active = try run("/bin/launchctl", ["print", oldJob], check: false).0 == 0
-    let agentType = try fileType(plist)
-    guard type != nil || active || agentType != nil else { return }
-    guard legacyRelease(app) else { throw ambiguous }
-    _ = try signature(app)
     let config = try existingAgent(at: plist, expectedLabel: legacyLabel, expectedWatchers: [app.appendingPathComponent("Contents/MacOS/watch-player")],
                                    expectedClient: app.appendingPathComponent("Contents/Resources/apply-fonts.mjs"))
-    guard !active || config != nil else { throw ambiguous }
-    try setPin(official, includingLegacy: true)
-    if active { try run("/bin/launchctl", ["bootout", oldJob]) }
+    let status = try watchJob(config: config, service: oldJob, configPath: plist)
+    if type == nil, config == nil, status == .unregistered { return }
+    guard status != .foreign, legacyRelease(app) else { throw ambiguous }
+    _ = try signature(app)
+    if let target { try setPin(target, includingLegacy: true) }
+    if status != .unregistered { try run("/bin/launchctl", ["bootout", oldJob]) }
     if config != nil { try fm.removeItem(at: plist) }
     try fm.removeItem(at: app)
 }
 func main() throws {
     let mode = CommandLine.arguments.dropFirst()
-    guard mode.count == 1, let verb = mode.first, ["install","verify","uninstall","remove"].contains(verb) else {
-        throw Failure("用法：single-dock install | verify | uninstall | remove")
+    guard mode.count == 1, let verb = mode.first, ["official-path","health","install","verify","uninstall","remove"].contains(verb) else {
+        throw Failure("用法：single-dock official-path | health | install | verify | uninstall | remove")
+    }
+    if verb == "official-path" {
+        guard let selectedOfficial else { throw Failure("请在应用程序目录保留一份官方网易云音乐。") }
+        print(selectedOfficial.path)
+        return
+    }
+    if verb == "health" {
+        if try watchJob(config: existingAgent()) != .running { exit(EXIT_FAILURE) }
+        return
     }
     guard verb == "remove" || source.path != installed.path else { throw Failure("请从解压后的 MeloLyrics.app 运行此命令。") }
     if verb == "verify" {
-        guard let config = try existingAgent(), try loaded(), try signature(installed) == signature(source) else {
+        guard selectedOfficial != nil else { throw Failure("请在应用程序目录保留一份官方网易云音乐。") }
+        guard let config = try existingAgent(), try watchJob(config: config) == .running, try signature(installed) == signature(source) else {
             throw Failure("登录项或后台副本未通过校验。")
         }
         guard let args = try parse(config)["ProgramArguments"] as? [String], args.count == 3, args[0] == watcher.path, NodeRuntime.usable(args[1])
         else { throw Failure("登录项中的 Node.js 路径或版本已失效，请重新运行 Install.command。") }
+        guard args[2] == client.path, try fileType(client) == .typeRegular,
+              fm.isReadableFile(atPath: client.path) else {
+            throw Failure("登录项中的字体脚本路径无效或不可读，请重新运行 Install.command。")
+        }
         let dockIndex = try checkPin(official)
-        if dockIndex != nil, try recentTiles().contains(where: isPlayerTile) { throw Failure("Dock 最近项目仍有重复的网易云入口。") }
+        let recent = try recentTiles()
+        if deduplicatedRecent(recent, pinned: dockIndex != nil).count != recent.count {
+            throw Failure("Dock 最近项目仍有重复的网易云入口。")
+        }
         print(dockIndex.map { "单图标模式已启用，Dock 第 \($0 + 1) 项。" } ?? "单图标模式已启用，网易云未固定在 Dock。")
         return
     }
@@ -371,7 +486,14 @@ func main() throws {
     guard fd >= 0 else { throw Failure("无法打开后台副本目录。") }
     defer { close(fd) }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Failure("已有安装或卸载正在运行。") }
-    let target = verb == "uninstall" ? source : official
+    var target: URL? = verb == "uninstall" ? source : official
+    if verb == "remove", selectedOfficial == nil {
+        if try OfficialPlayer.candidates(in: applications).contains(where: { try fileType($0) != nil }) {
+            throw Failure("无法确认唯一的官方网易云音乐，已保留 Dock 固定项。")
+        }
+        print("未找到官方网易云音乐，保留 Dock 固定项。")
+        target = nil
+    }
     if verb == "install" {
         try install()
     } else {
@@ -380,14 +502,11 @@ func main() throws {
         for file in files { try fm.removeItem(at: file) }
         if verb == "remove" {
             try retirePrevious()
-            try removeLegacyRelease()
-            // rmdir 只清理空目录。保留作为安装锁的顶层目录和专用 Node 运行环境。
-            if rmdir(logs.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
-                throw Failure("清理目录失败：" + logs.path + " " + String(cString: strerror(errno)))
-            }
+            try removeLegacyRelease(pin: target)
+            try removeLogs(in: logs)
         }
     }
-    _ = try checkPin(target)
+    if let target { _ = try checkPin(target) }
     print("已完成 \(verb)。")
 }
 do { try main() }

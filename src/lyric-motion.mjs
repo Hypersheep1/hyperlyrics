@@ -1,105 +1,28 @@
 /**
- * [INPUT]: host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
- * [OUTPUT]: installLyricMotion 挂载逐词填色与错峰抬升的歌词。点击即定位，停滚 1.5 秒后自动跟随当前行。 向背景提供逐曲节拍所用的播放时钟。
- * [POS]: 播放页按帧绘制，离开后每半秒探测一次。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
- *        减少动态效果或字形测量失败时，逐词改用后备填色。后备填色同时写 -webkit-background-clip，网易云内核是 Chromium 116。
+ * [INPUT]: lyric-style.mjs 提供舞台样式。host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
+ * [OUTPUT]: installLyricMotion 接收逐词工厂、宿主适配表、样式函数与失败上报。帧异常上报，重复失败按半秒重试。挂载逐词填色与错峰抬升的歌词。前奏保留键盘入口。焦点离开舞台时开始回位。点击即定位，停滚 1.5 秒后自动跟随当前行。向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
+ * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。希腊语两种小写 sigma 使用同一匹配键。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
+import { lyricStyle } from './lyric-style.mjs';
 
-export function installLyricMotion(createWordEmphasis, host = createHostAdapter()) {
+export function installLyricMotion(createWordEmphasis, host = createHostAdapter(), style = lyricStyle, report = console.error) {
   if (location.protocol !== 'orpheus:' || document.getElementById('hl-motion-style')) return;
   if (!document.body) {
-    document.addEventListener('DOMContentLoaded', ()=>installLyricMotion(createWordEmphasis, host), {once:true});
+    document.addEventListener('DOMContentLoaded', ()=>installLyricMotion(createWordEmphasis, host, style, report), {once:true});
     return;
   }
   const sheet = document.createElement('style');
   sheet.id = 'hl-motion-style';
-  sheet.textContent = `
-    [data-hl-layout] {--hl-size:clamp(18px,min(5.12vh,9.2vw),72px);}
-    [data-hl-layout] [class^="TrackDisplayContainer_"] {
-      position:relative;display:grid;min-height:0;--hl-tab-gap:clamp(4px,1.2vh,12px);grid-template-columns:minmax(0,1fr) auto;
-      grid-template-rows:auto minmax(0,1fr);align-items:center;row-gap:var(--hl-tab-gap);}
-    [data-hl-layout] [class^="TrackDisplayContainer_"] > .area {
-      grid-column:1/-1;grid-row:2;width:100%;height:100%;min-height:0;box-sizing:border-box;}
-    [data-hl-layout] .hl-layout-select {grid-column:2;grid-row:1;justify-self:end;max-width:100%;}
-    [data-hl-layout="portrait"] [class^="TrackDisplayContainer_"] {row-gap:2px;}
-    [data-hl-layout] .hl-words {position:relative;display:block;pointer-events:none;color:#ffffff59;}
-    [data-hl-layout] .hl-words > [data-fill="lit"] {color:white;}
-    [data-hl-layout] .hl-phrase[data-fill="partial"]:not([data-drawn]) {
-      color:transparent;background-image:linear-gradient(90deg,white var(--hl-front),#ffffff59 var(--hl-front));-webkit-background-clip:text;background-clip:text;}
-    [data-hl-layout] .hl-word[data-fill="partial"]:not([data-drawn]) {background:linear-gradient(to right,white var(--lit),transparent var(--lit));-webkit-background-clip:text;background-clip:text;}
-    [data-hl-layout] .hl-words > [data-drawn] {color:transparent;}
-    .hl-ink {position:absolute;display:block;white-space:pre;pointer-events:none;}
-    :not([data-drawn]) > .hl-ink {display:none;}
-    .hl-ink::before {content:attr(data-ink);display:block;color:#ffffff59;
-      text-shadow:0 0 var(--hl-halo,0em) rgb(255 255 255 / var(--hl-glow,0));}
-    [data-fill="lit"] > .hl-ink::before {color:white;}
-    [data-fill="partial"] > .hl-ink::before {color:transparent;background-image:linear-gradient(90deg,white calc(var(--hl-front) - var(--hl-feather)),
-      #ffffffe6 calc(var(--hl-front) - var(--hl-feather)/2),#ffffff73 calc(var(--hl-front) + var(--hl-feather)/2),
-      #ffffff59 calc(var(--hl-front) + var(--hl-feather)));background-size:var(--hl-run-width) 100%;
-      background-position:var(--hl-ink-offset) 0;background-repeat:no-repeat;-webkit-background-clip:text;background-clip:text;}
-    [data-hl-layout] > .display:has(.hl-stage) {overflow:visible;}
-    @property --hl-line-end {syntax:'<length>';inherits:true;initial-value:0px;}
-    .hl-stage {--hl-line-end:clamp(14px,2.8vh,24px);--hl-bleed:calc(var(--hl-size)*.5);position:absolute;inset:0;inset-inline:calc(0px - var(--hl-bleed));overflow:hidden;color:white;font-size:var(--hl-size);
-      --hl-fade-top:clamp(12px,calc(28vh - 108px),150px);
-      -webkit-mask-image:linear-gradient(to bottom,transparent,rgba(0,0,0,.03) calc(var(--hl-fade-top)*.15),
-        rgba(0,0,0,.16) calc(var(--hl-fade-top)*.32),rgba(0,0,0,.54) calc(var(--hl-fade-top)*.55),
-        rgba(0,0,0,.9) calc(var(--hl-fade-top)*.8),black var(--hl-fade-top) 68%,rgba(0,0,0,.9) 74%,
-        rgba(0,0,0,.54) 82%,rgba(0,0,0,.16) 90%,rgba(0,0,0,.03) 95%,transparent 98% 100%);}
-    [data-hl-layout="wide"] .hl-stage {top:calc(-104px - var(--hl-tab-gap));bottom:-2vh;}
-    [data-hl-layout="portrait"] .hl-stage {top:calc(-28px - 3vh);bottom:-2vh;--hl-fade-top:clamp(24px,7vh,60px);}
-    [data-hl-layout] .area.lyric-mode:has(.hl-stage) {position:relative;}
-    .area.lyric-mode:has(> .hl-stage > .hl-lines > .hl-line) > :is([class^="LyricDisplayInnerContainer_"],[class^="ScrollableLyricDisplayContainer_"]) {
-      content-visibility:hidden;visibility:hidden;}
-    .area.lyric-mode:has(> .hl-stage > .hl-lines > .hl-line) ul.lyric {visibility:hidden;}
-    .hl-stage:has(> .hl-lines:empty) {display:none;}
-    .hl-lines {position:relative;display:flow-root;}
-    .hl-stage .hl-line {display:block;position:relative;width:100%;margin:0 0 .62em;padding:4px calc(8px + var(--hl-bleed));border:0;border-radius:10px;background:transparent;
-      text-align:start;font:700 var(--hl-size)/1.21 system-ui,"PingFang SC",sans-serif!important;letter-spacing:normal;
-      white-space:normal;color:white;cursor:pointer;transition:background-color .18s,transform var(--hl-follow,.52s cubic-bezier(.22,.76,.24,1)),opacity .4s;}
-    @supports (transition-timing-function:linear(0,1)) {.hl-stage[data-advance] {--hl-follow:.8s linear(0,.048 4.17%,.157 8.33%,.293 12.5%,.422 16.67%,.605 20.83%,.708 25%,.789 29.17%,.857 33.33%,.925 41.67%,.98 50%,1 58.33%,1.007 64% 82%,1 100%);}}
-    .hl-stage .hl-line.hl-offscreen {visibility:hidden;}
-    /* 缩放期间冻结舞台向下继承的尺寸。行内不再引用视口单位，Blink 跳过整组歌词的样式重算。 */
-    .hl-stage[data-live-resize] {--hl-size:var(--hl-wrap-font);--hl-line-end:var(--hl-wrap-end);}
-    .hl-stage[data-live-resize] .hl-line {
-      width:var(--hl-wrap-width);font-size:var(--hl-wrap-font)!important;--hl-bleed:calc(var(--hl-wrap-font)*.5);}
-    .hl-stage[data-live-resize] .hl-line.hl-offscreen {content-visibility:hidden;contain-intrinsic-block-size:1.21em;}
-    .hl-stage .hl-line::before {content:"";position:absolute;inset:-5px var(--hl-hover-right,var(--hl-bleed)) -5px var(--hl-hover-left,var(--hl-bleed));background:rgba(255,255,255,.12);
-      border-radius:14px;opacity:0;pointer-events:none;transition:opacity .18s ease-out;}
-    .hl-stage .hl-line:is(:hover,:focus-visible) {opacity:1!important;}
-    .hl-stage .hl-line:is(:hover,:focus-visible)::before {opacity:1;}
-    .hl-stage .hl-line p {transition:filter .28s ease,opacity .18s ease;}
-    .hl-stage .hl-line[aria-current="false"] p {opacity:.58;filter:blur(var(--hl-defocus,0px));}
-    .hl-stage[data-browsing] .hl-line[aria-current="false"] p {filter:none;opacity:1;}
-    @media(hover:hover){.hl-stage:hover .hl-line[aria-current="false"] p {filter:none;opacity:1;}}
-    .hl-stage .hl-line[aria-current="false"]:is(:hover,:focus-visible) p {filter:none;opacity:.5;}
-    .hl-stage[data-browsing] .hl-line,.hl-stage[data-snap] .hl-line {
-      transition-property:background-color,filter,opacity;transition-delay:0s!important;
-    }
-    .hl-stage[data-seek-motion] .hl-line {transition-property:opacity;transition-delay:0s!important;}
-    .hl-stage[data-snap] .hl-line:not(:hover) p {transition:none;}
-    .hl-line[aria-current="true"] > p:first-child:not(.hl-singing) {color:rgb(255 255 255 / calc(.35 + .65*var(--hl-entry,1)));transform:translateY(calc(-.063em*var(--hl-entry,0)));}
-    [data-hl-layout="wide"] .hl-stage .hl-line {padding-right:calc(var(--hl-line-end) + var(--hl-bleed));}
-    [data-hl-layout="portrait"] .hl-stage .hl-line {padding-inline-start:var(--hl-bleed);}
-    .hl-line p {position:relative;margin:0;font:inherit;overflow-wrap:break-word;}
-    .hl-line p+p {font-size:.62em;margin-top:.25em;opacity:.7;}
-    @media(prefers-reduced-motion:reduce){.hl-stage .hl-line,.hl-stage .hl-line p{transition:none!important;}}
-    @media(prefers-reduced-motion:reduce){[data-hl-layout]::before{animation:none;}[data-hl-layout] .lyric li.line{transition:none;}}
-  `;
+  sheet.textContent = style();
   document.head.append(sheet);
-  const normalize = s => s.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu,'');
+  const normalize = s => s.toLowerCase().replaceAll('ς','σ').replace(/[^\p{L}\p{N}\p{M}]/gu,'');
   const creditLabel=/^\s*(?:作[词詞曲]|[词詞]曲|[编編][曲词詞]|制作人?|制作团队|制作统筹|混音(?:工程师)?|母带(?:工程师)?|录音(?:工程师)?|监制|出品人|演唱|人声|vocal(?:s)?|lyrics(?:\s+by)?|written\s+by|compos(?:er|ed\s+by)|produc(?:er|ed\s+by)|arrang(?:er|ed\s+by)|mixed\s+by|mastered\s+by)\s*[:：]/i;
   let creditText=new Set(), timedLines=new Map();
-  let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, bridging = false;
+  let track = '', controller, subscription, clockNode, store, clock = NaN, sample = 0, resumedAt = 0, running = false;
   let row, overlay, paintWords, lastCheck = -Infinity, pendingSeek;
-  function timedLine(key,at) {
-    let nearest;
-    for(const line of timedLines.get(key)??[]) {
-      if(!nearest || Math.abs(line.start-at)<Math.abs(nearest.start-at)) nearest=line;
-    }
-    return nearest;
-  }
+  const isPlaying=state=>state?.playingState===2 && !state.isLoadingFirst && !state.restoreResource;
   function clearWords() {
     const paragraph=overlay?.parentElement;
     if(paragraph) {
@@ -115,12 +38,11 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     cancelReturn();
     manualUntil=0;
     clock = NaN;
-    bridging = false;
+    seekingRange = null;
     releaseSeek();
     controller?.abort();
-    clearWords();
+    setActiveRow();
     timedLines.clear();
-    row=null;
     creditText.clear();
     dirty=true;
     if (!/^\d+$/.test(id)) return;
@@ -131,7 +53,6 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       const data = await response.json();
       if (controller !== request || request.signal.aborted) return;
       ({lines:timedLines,credits:creditText}=host.lyricTimings(data,normalize));
-      row=null;
       dirty=true;
     } catch { /* 无逐词数据时沿用行级高亮。 */ }
   }
@@ -139,9 +60,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     subscription?.unsubscribe();
     subscription = store = null;
     clockNode = node;
-    // 收起、展开播放页时网易云重建歌词面板，新订阅要到下一次推送才有数值。
-    // 同一首歌内沿用上次读数并按流逝时间外推，避免选中行跳回首行。换歌时由 changeTrack 清空。
-    bridging = Number.isFinite(clock);
+    // 重建面板后保留同曲读数，等待新订阅推送。
     if (!node) return;
     for(let f=host.fiber(node);f;f=f.return) {
       const p=f.memoizedProps;
@@ -156,7 +75,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
               if (value?.current == null || !Number.isFinite(seconds)) return;
               clock=seconds*1000;
               sample=performance.now();
-              bridging=false;
+              seekingRange=null;
+              running=isPlaying(store?.getState().playing);
             });
           }
         }
@@ -164,14 +84,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     }
     if(!store?.dispatch) store=host.storeOf(footer) || store;
   }
-  function attachWords(active) {
-    const paragraph=active?.querySelector('p');
-    if (!paragraph || !timedLines.size || !createWordEmphasis) return;
+  function attachWords(paragraph,line) {
     const text=paragraph.textContent;
-    const key=normalize(text);
-    const time=Number(active.dataset.time)*1000;
-    const line=timedLine(key,time);
-    if (!line) return;
     let pos=0;
     const layer=document.createElement('span');
     layer.className='hl-words';
@@ -203,7 +117,9 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     if(active===row && (!overlay || overlay.isConnected)) return;
     clearWords();
     row=active;
-    if(active?.firstElementChild && createWordEmphasis) paintWords=attachWords(active) || createWordEmphasis(active.firstElementChild,[],Number(active.dataset.time)*1000);
+    const paragraph=active?.button.firstElementChild;
+    if(paragraph && createWordEmphasis)
+      paintWords=(active.match && attachWords(paragraph,active.match)) || createWordEmphasis(paragraph,[],active.time);
   }
   let stage, strip, returning, sourceList, entries=[], timeline=[], index=-2, width=0, height=0, dirty=true, observer, manualUntil=0, offset=0, anchor=0;
   let visible=new Set(), geometryDirty=false, resizeObserver, resizeTimer, pendingSize, wrapWidth=0,wrapHeight=0,wrapMode;
@@ -331,6 +247,9 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   }
   let inkRevision=0;
   document.fonts?.addEventListener('loadingdone',()=>{inkRevision++;geometryDirty=true;fitVisibleHighlight();});
+  function leaveKeyboardBrowse(event) {
+    if(manualUntil===Infinity && !event.currentTarget.contains(event.relatedTarget)) manualUntil=performance.now();
+  }
   function resetStage() {
     observer?.disconnect();
     resizeObserver?.disconnect();
@@ -338,6 +257,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     pendingSize=null;
     stopSeekMotion();
     cancelReturn();
+    stage?.removeEventListener('focusout',leaveKeyboardBrowse);
     stage?.remove();
     stage=strip=sourceList=null;
     entries=[];timeline=[];visible.clear();
@@ -384,7 +304,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       seekFrom=new Map(Array.from(visible,entry=>[entry,entry.button.getBoundingClientRect().top-top]));
     }
     cancelReturn(true);
-    setActiveRow(button);
+    setActiveRow(entry);
     show(next,{seekFrom,startTime});
     lastCheck=-Infinity;
   }
@@ -476,9 +396,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
         show(index);
         entries[next].button.focus({preventScroll:true});
       };
-      stage.onfocusout=e=>{
-        if(manualUntil===Infinity && !stage.contains(e.relatedTarget)) manualUntil=performance.now();
-      };
+      stage.addEventListener('focusout',leaveKeyboardBrowse);
       dirty=true;
     }
     if(!stage) return;
@@ -493,7 +411,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       while(first<end && isCredit(rows[first])) first++;
       while(end>first && isCredit(rows[end-1])) end--;
       const previous=entries;
-      timeline=[];
+      const byText=new Map(), matches=new Map();
       entries=rows.slice(first,end).map((native,i)=>{
         const text=Array.from(native.querySelectorAll('p'),para=>para.textContent);
         const stamp=native.dataset.time;
@@ -514,12 +432,28 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
           entry={button,text};
         }
         const key=normalize(text[0]||'');
-        const nativeTime=Number(stamp)*1000;
-        const match=timedLine(key,nativeTime);
-        entry.time=match?.start??nativeTime;
-        if(Number.isFinite(entry.time)) timeline.push(i);
+        entry.nativeTime=Number(stamp)*1000;
         entry.native=native;
+        if(timedLines.has(key) && Number.isFinite(entry.nativeTime)) {
+          if(!byText.has(key)) byText.set(key,[]);
+          byText.get(key).push(entry);
+        }
         return entry;
+      });
+      // 每条逐词记录只归属同文最近的一行。缺失的副歌保留原生时标。
+      for(const [key, candidates] of byText) for(const line of timedLines.get(key)) {
+        const distance=entry=>Math.abs(entry.nativeTime-line.start);
+        const nearest=candidates.reduce((a,b)=>distance(b)<distance(a)?b:a);
+        if(distance(nearest)<=2000 && distance(nearest)<Math.abs(nearest.nativeTime-(matches.get(nearest)?.start??Infinity)))
+          matches.set(nearest,line);
+      }
+      timeline=[];
+      entries.forEach((entry,i)=>{
+        const match=matches.get(entry);
+        if(entry===row && entry.match!==match) row=null;
+        entry.match=match;
+        entry.time=match?.start??entry.nativeTime;
+        if(Number.isFinite(entry.time)) timeline.push(i);
       });
       timeline.sort((a,b)=>entries[a].time-entries[b].time);
       if(previous.length!==entries.length || entries.some((entry,i)=>entry!==previous[i])) {
@@ -543,7 +477,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     if((resume || geometryDirty || next!==index) && stage.clientHeight) {
       if(resume) followCurrent(next,now); else show(next);
     }
-    return entries[next]?.button;
+    return entries[next];
   }
   function settleSize() {
     clearTimeout(resizeTimer);
@@ -658,10 +592,9 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
         animateSeek(button,y+delta,y,delay,startTime);
       }
       const active=i===next;
-      if(button.getAttribute('aria-current')!==String(active)) {
-        button.setAttribute('aria-current',String(active));
-        button.tabIndex=active?0:-1;
-      }
+      if(button.getAttribute('aria-current')!==String(active)) button.setAttribute('aria-current',String(active));
+      const tabIndex=i===(next<0?start:next)?0:-1;
+      if(button.tabIndex!==tabIndex) button.tabIndex=tabIndex;
       button.style.opacity=distance?'0.44':'1';
       const rowY=centers[i-start];
       const edgeDistance=Math.min(rowY,height-rowY)/Math.max(1,height*.25);
@@ -684,7 +617,8 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     if(slider.dataset.hlElapsed!==a) slider.dataset.hlElapsed=a;
     if(slider.dataset.hlRemaining!==b) slider.dataset.hlRemaining=b;
   }
-  let range, lastConnect=-Infinity;
+  let range, seekingRange, lastConnect=-Infinity;
+  document.addEventListener('input',event=>{if(event.target===range) seekingRange=range;},true);
   function waitForAudio(request,state,now) {
     if(!request.loading) return false;
     if(now-request.issued>10000) {request.loading=false;return false;}
@@ -705,14 +639,16 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     return true;
   }
   function mediaPosition(now,state) {
-    const running=state?.playingState===2;
-    const advance=running?Math.max(0,Math.min(now-sample,bridging?Infinity:1000))*(state.playingSpeed||1):0;
-    let position=clock+advance+(state?.freeTrialInfo?.start||0)*1000;
-    const slider=range?.valueAsNumber*1000;
-    if(Number.isFinite(slider) && (!Number.isFinite(position)||Math.abs(position-slider)>(running?1250:180))) {
-      position=running && range.__hlPlayhead ? range.__hlPlayhead(state.resourceTrackId)*1000 : slider;
-    }
-    return position;
+    const playing=isPlaying(state);
+    if(playing && !running) resumedAt=performance.now();
+    running=playing;
+    const advance=running?Math.max(0,Math.min(now-Math.max(sample,resumedAt),1000))*(state.playingSpeed||1):0;
+    const position=clock+advance+(state?.freeTrialInfo?.start||0)*1000, slider=range?.valueAsNumber*1000;
+    if(!Number.isFinite(slider)) return position;
+    if(range===seekingRange || range.closest(host.rail)?.classList.contains('dragging')) return slider;
+    const tolerance=running?1250:Math.max(180,(Number(range.step||1)||0)*1000);
+    if(Math.abs(position-slider)<=tolerance) return position;
+    return running && range.__hlPlayhead ? range.__hlPlayhead(state.resourceTrackId)*1000 : slider;
   }
   function positionAt(now,state) {
     return pendingSeek && state && pendingSeek.trackId===state.resourceTrackId ? pendingSeek.time : mediaPosition(now,state);
@@ -731,14 +667,14 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     const snapshot = store?.getState(), playing = snapshot?.playing;
     if (!playing) return;
     const id = String(playing.resourceTrackId || '');
-    const fromRange = !subscription || !Number.isFinite(clock);
+    const fromRange = !Number.isFinite(clock);
     const step = Number(range?.step) || Number(range?.max) / 1000;
     return { track:id, position:fromRange ? range?.valueAsNumber * 1000 : positionAt(now,playing),
       rangeStep:fromRange && step > 0 ? step * 1000 : 0, speed:playing.playingSpeed || 1,
-      playing:playing.playingState === 2 && !playing.isLoadingFirst && !playing.restoreResource,
+      playing:isPlaying(playing),
       feature:snapshot.playingList?.resourcedownBeat?.[id] };
   };
-  let layout, idleTimer, shown=true;
+  let layout, idleTimer, hiddenStage, shown=true;
   const viewport=new ResizeObserver(([entry])=>{
     if(entry.target!==layout) return;
     shown=entry.contentRect.width>0 && entry.contentRect.height>0;
@@ -746,9 +682,26 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   });
   function wake() {
     clearTimeout(idleTimer);idleTimer=0;
-    requestAnimationFrame(frame);
+    requestAnimationFrame(tick);
   }
-  new MutationObserver(()=>{if(idleTimer) wake();}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-hl-layout']});
+  new MutationObserver(()=>{hiddenStage=null;if(idleTimer) wake();})
+    .observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-hl-layout','data-hl-view']});
+  let frameFailed=false;
+  function tick(now) {
+    try {
+      frame(now);
+      frameFailed=false;
+    } catch(error) {
+      lastCheck=-Infinity;
+      if(frameFailed) {
+        setTimeout(wake,500);
+        return;
+      }
+      frameFailed=true;
+      requestAnimationFrame(tick);
+      report('lyric-motion',error);
+    }
+  }
   function frame(now) {
     if(pendingSize && stage) {const size=pendingSize;pendingSize=null;show(index,size);}
     const inspect=now-lastCheck>=32 || (lastCheck<manualUntil && now>=manualUntil);
@@ -782,11 +735,12 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     }
     if(!layout) {idleTimer=setTimeout(wake,500);return;}
     advanceReturn(now);
-    if(Number.isFinite(time) && paintWords) {
+    if(inspect && hiddenStage!==stage && stage?.closest('[data-hl-view]:not([data-hl-view="lyrics"])') && getComputedStyle(stage).visibility==='hidden') hiddenStage=stage;
+    if(Number.isFinite(time) && paintWords && (stage!==hiddenStage || playing?.playingState===2)) {
       const frozen=stage?.hasAttribute('data-live-resize');
       paintWords(time,frozen?wrapWidth:width,frozen?wrapHeight:height,inkRevision);
     }
-    requestAnimationFrame(frame);
+    requestAnimationFrame(tick);
   }
-  requestAnimationFrame(frame);
+  requestAnimationFrame(tick);
 }

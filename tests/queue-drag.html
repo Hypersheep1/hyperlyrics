@@ -1,0 +1,123 @@
+<!doctype html>
+<!--
+  [INPUT]: 正式播放样式与合成宿主的拖窗标题栏、队列侧栏及播放控件。
+  [OUTPUT]: 对照队列开关与原版的拖窗声明、实际命中链、按钮和滚动区域。队列打开时左栏播放键和空白处直接命中页面，不触发侧栏关闭。
+  [POS]: 在回环页面检查浏览器的样式与点命中。窗口移动由独立真机验证。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>队列拖窗区域回归</title>
+<style>
+body{margin:0}
+main{height:100vh;position:relative}
+.page-header{position:absolute;inset:0 0 auto;height:56px;z-index:2;-webkit-app-region:drag}
+.page-header button{position:absolute;top:10px;left:38px;width:76px;height:30px;-webkit-app-region:no-drag}
+[data-hl-layout]{position:absolute;inset:0}
+#play-probe{position:absolute;left:20%;bottom:86px;-webkit-app-region:no-drag}
+.SideSheetWrapper_fixture{position:fixed;inset:0;z-index:8;pointer-events:none}
+.cmd-sidesheet{position:absolute;inset:0;pointer-events:auto;-webkit-app-region:no-drag}
+.cmd-sidesheet-mask{position:absolute;inset:0;pointer-events:none}
+.cmd-sidesheet-inner{position:absolute;top:72px;right:28px;width:320px;height:360px;overflow:hidden}
+#page_pc_playlist{height:100%}
+[data-testid="tid_playlistcontent_scroll"]{height:calc(100% - 45px);overflow-y:auto}
+[data-testid="tid_playlistcontent_scroll"] > div{height:1200px}
+#result{pointer-events:none}
+</style>
+<main class="VinylPageContainer_fixture" data-hl-player="wide" data-hl-covered data-hl-view="lyrics">
+  <section data-hl-layout="wide">
+    <button id="play-probe">播放</button>
+    <div class="hl-view-controls"><div class="hl-view-glass hl-views">
+      <button class="hl-view-lyrics" aria-label="歌词"></button><button class="hl-view-queue" aria-label="播放列表"></button>
+    </div></div>
+  </section>
+  <header class="page-header draggable"><button id="window-probe">收起</button></header>
+</main>
+<pre id="result">正在核对拖窗与点命中…</pre>
+<script type="module">
+import { playbackStyle } from '../src/playback-style.mjs';
+const style=document.createElement('style');
+style.textContent=playbackStyle({miniIcon:'',transport:'',speakers:''});
+document.head.append(style);
+const result=document.querySelector('#result'), page=document.querySelector('main');
+const query=selector=>document.querySelector(selector);
+const region=element=>getComputedStyle(element).getPropertyValue('-webkit-app-region');
+const records={};
+function hit(x,y) {
+  const element=document.elementFromPoint(x,y);
+  return {chain:document.elementsFromPoint(x,y).slice(0,6).map(node=>node.id||String(node.className||node.tagName)),
+    header:!!element?.closest('.page-header'), queue:!!element?.closest('#page_pc_playlist'), region:element?region(element):null};
+}
+function center(element) {
+  const r=element.getBoundingClientRect();
+  return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+}
+function button(selector) {
+  const target=query(selector), at=center(target);
+  let presses=0;
+  target.addEventListener('click',()=>presses++,{once:true});
+  at?.click();
+  return {hit:at===target,region:region(target),presses};
+}
+// 真机 1057×752 视口上有实际拖动正对照的点。
+const dragPoints=[[Math.round(innerWidth*750/1057),25]];
+const queueTitle=[dragPoints[0][0],97];
+records.closed=dragPoints.map(point=>hit(...point));
+records.closedPlay=button('#play-probe');
+document.body.classList.add('vinyl-mode');
+document.body.dataset.hlQueueFrame='';
+page.dataset.hlView='queue';
+for(const [name,value] of Object.entries({left:innerWidth*.51,top:72,width:innerWidth*.43,height:innerHeight-135})) {
+  document.body.style.setProperty('--hl-queue-'+name,Math.round(value)+'px');
+}
+const wrapper=document.createElement('div');
+wrapper.className='SideSheetWrapper_fixture';
+wrapper.innerHTML=`<div class="cmd-sidesheet cmd-sidesheet-right">
+  <div class="cmd-sidesheet-mask"></div><div class="cmd-sidesheet-inner">
+    <div id="page_pc_playlist"><div class="HeaderWrapper_fixture"><button id="queue-action" style="height:45px">队列操作</button></div>
+      <div data-testid="tid_playlistcontent_scroll"><div>合成队列</div></div>
+    </div>
+  </div></div>`;
+document.body.append(wrapper);
+const paint=()=>new Promise(requestAnimationFrame);
+await paint();
+await paint();
+const shell=query('.cmd-sidesheet'), panel=query('.cmd-sidesheet-inner'), scroll=query('[data-testid="tid_playlistcontent_scroll"]');
+const wait=performance.now()+1000;
+while(Number(getComputedStyle(panel).opacity)<.95 && performance.now()<wait) await paint();
+let closeRequests=0;
+shell.addEventListener('click',event=>{if(!panel.contains(event.target)) closeRequests++;});
+const blank=hit(120,180);
+document.elementFromPoint(120,180)?.click();
+records.open={
+  points:dragPoints.map(point=>hit(...point)),title:hit(...queueTitle),
+  shell:[region(shell),getComputedStyle(shell).pointerEvents],
+  panel:[region(panel),getComputedStyle(panel).pointerEvents],
+  window:button('#window-probe'),play:button('#play-probe'),
+  view:button('.hl-view-queue'),queue:button('#queue-action'),blank,closeRequests,
+};
+const hitScroll=center(scroll);
+let wheels=0;
+scroll.addEventListener('wheel',()=>wheels++,{once:true});
+hitScroll?.dispatchEvent(new WheelEvent('wheel',{deltaY:120,bubbles:true,cancelable:true}));
+scroll.scrollTop=120;
+records.open.scroll={hit:scroll.contains(hitScroll),top:scroll.scrollTop,wheels};
+delete document.body.dataset.hlQueueFrame;
+delete page.dataset.hlPlayer;
+records.original={points:dragPoints.map(point=>hit(...point)),shell:[region(shell),getComputedStyle(shell).pointerEvents],
+  panel:[region(panel),getComputedStyle(panel).pointerEvents,Math.round(panel.getBoundingClientRect().width)]};
+const draggable=points=>points.every(point=>point.header && point.region==='drag');
+const interactive=records.open;
+const buttons=[interactive.window,interactive.view,interactive.queue];
+const passed=draggable(records.closed) && draggable(records.open.points) &&
+  interactive.shell.join()==='none,auto' && interactive.panel.join()==='no-drag,auto' && interactive.title.queue && !interactive.title.header &&
+  buttons.every(button=>button.hit && button.presses===1) &&
+  interactive.window.region==='no-drag' && records.closedPlay.hit && records.closedPlay.presses===1 &&
+  interactive.play.hit && interactive.play.presses===1 && interactive.closeRequests===0 &&
+  !interactive.blank.chain[0].includes('cmd-sidesheet') &&
+  interactive.scroll.hit && interactive.scroll.top===120 && interactive.scroll.wheels===1 &&
+  records.original.shell.join()==='no-drag,auto' && ['none','no-drag'].includes(records.original.panel[0]) && records.original.panel[1]==='auto' && records.original.panel[2]===320 &&
+  records.original.points.every(point=>point.chain[0].includes('cmd-sidesheet'));
+result.textContent=JSON.stringify(records);
+result.dataset.status=passed?'passed':'failed';
+</script>

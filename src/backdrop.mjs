@@ -1,15 +1,15 @@
 /**
  * [INPUT]: host.mjs 提供封面选择器及缩放停稳时长。播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
- * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。每拍全屏同相轻微起伏，只移动色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。取色或 GPU 失效时显示原生背景，恢复后重绘。
- * [POS]: apply-fonts.mjs 将此函数装入播放页。歌词与控件位于画布前方。画布隐藏或冻结时释放节拍订阅。
+ * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。每拍全屏同相轻微起伏，只移动色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。封面缺失、解码或取色失败、GPU 失效时显示原生背景，恢复后重绘。
+ * [POS]: page-modules.mjs 生成此函数的注入调用。歌词与控件位于画布前方。画布隐藏、冻结或等待重试时释放节拍订阅。帧异常经注入的 report 上报后间隔半秒重试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
 
-export function installBackdrop(createBeatTap, host = createHostAdapter()) {
+export function installBackdrop(createBeatTap, host = createHostAdapter(), report = console.error) {
   if (location.protocol !== 'orpheus:' || document.getElementById('hl-backdrop-style')) return;
   if (!document.body) {
-    document.addEventListener('DOMContentLoaded', () => installBackdrop(createBeatTap, host), {once:true});
+    document.addEventListener('DOMContentLoaded', () => installBackdrop(createBeatTap, host, report), {once:true});
     return;
   }
   // ============ 参数 ============
@@ -17,6 +17,7 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
   const SCALE = .35;         // 画布分辨率相对 CSS 像素。色场平滑，低分辨率经 CSS 放大即可。
   const FADE = 650;          // 换歌交叉淡变，毫秒。
   const FRAME_MS = 1000 / 30;
+  const RETRY_MS = 500;
   const SHAKE = .010;        // 每拍起伏的幅度，相对画面短边。约等于乒乓球落在膜上，几乎察觉不到；调大则起伏更明显。
   const selector = '[data-hl-layout]';
   const coverSelector = host.cover;
@@ -170,6 +171,7 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
     layout.prepend(canvas);
     const page = layout.closest(host.page);
     let url, changedAt = -1e9, frame = 0, lastDraw, clock = 0, visible = false, painted = false, resizeTimer = 0, listening = false;
+    let retryTimer = 0, reportedFailure = false;
     function canDraw() {
       return renderer && visible && !document.hidden && page?.dataset.hlScene!=='comment';
     }
@@ -180,8 +182,13 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
       if (on) { if (++listeners === 1) beats.start(); }
       else if (--listeners === 0) beats.stop();
     }
+    function pause() {
+      cancelAnimationFrame(frame); frame = 0;
+      clearTimeout(retryTimer); retryTimer = 0;
+      listen(false);
+    }
     function schedule() {
-      const drawing = painted && !resizeTimer && canDraw();
+      const drawing = painted && !resizeTimer && !retryTimer && canDraw();
       listen(drawing && !reduced.matches);
       if (!frame && drawing) frame = requestAnimationFrame(draw);
     }
@@ -195,17 +202,27 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
       }
       const elapsed = lastDraw === undefined ? 0 : Math.min(100,now-lastDraw)/1000;
       lastDraw = now;
-      const waves=reduced.matches ? still : beats.read(now).waves;
-      if (!reduced.matches) clock += elapsed*.5;
-      renderer.draw({mixing:t*t*(3-2*t),time:clock,waves});
+      try {
+        const waves=reduced.matches ? still : beats.read(now).waves;
+        if (!reduced.matches) clock += elapsed*.5;
+        renderer.draw({mixing:t*t*(3-2*t),time:clock,waves});
+      } catch(error) {
+        retryTimer = setTimeout(() => {retryTimer = 0; schedule();},RETRY_MS);
+        listen(false);
+        if (!reportedFailure) {
+          reportedFailure = true;
+          report('backdrop',error);
+        }
+        return;
+      }
+      reportedFailure = false;
       if (canvas.hidden) canvas.hidden = false;
       if (page && !page.hasAttribute('data-hl-painted')) page.setAttribute('data-hl-painted','');
       if (!reduced.matches || t < 1) schedule();
     }
     function nativeBackground() {
-      cancelAnimationFrame(frame); frame = 0;
+      pause();
       lastDraw = undefined; painted = false; canvas.hidden = true;
-      listen(false);
       page?.removeAttribute('data-hl-painted');
     }
     function lost(event) {
@@ -226,9 +243,15 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
       if (canvas.height !== height) canvas.height = height;
     }
     function update() {
-      if (!canDraw() || resizeTimer) { listen(false); return; }
       const image = layout.querySelector(coverSelector);
-      const nextUrl = image?.complete && image.naturalWidth ? image.currentSrc || image.src : null;
+      if (!image || (!image.getAttribute('src')?.trim() && !image.srcset.trim()) ||
+          (image.complete && !image.naturalWidth)) {
+        url = undefined;
+        if (painted) nativeBackground();
+        return;
+      }
+      if (!canDraw() || resizeTimer) { pause(); return; }
+      const nextUrl = image.complete ? image.currentSrc || image.src : null;
       if (nextUrl && nextUrl !== url) {
         url = nextUrl;
         const pixels = sampleCover(image);
@@ -246,7 +269,7 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
       const shown = entry.contentRect.width > 0 && entry.contentRect.height > 0;
       if (visible && shown && lastDraw!==undefined) {
         // 拖动期间复用上一帧。封面载入与节拍订阅一起等到尺寸稳定。
-        if (!resizeTimer) { cancelAnimationFrame(frame); frame = 0; listen(false); }
+        if (!resizeTimer) pause();
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => { resizeTimer = 0; update(); },host.resizeDelay);
         return;
@@ -255,18 +278,16 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
       if (shown) update();
       else {
         clearTimeout(resizeTimer); resizeTimer = 0;
-        cancelAnimationFrame(frame); frame = 0;
-        listen(false);
+        pause();
       }
     });
     resize.observe(layout);
     views.set(layout,{update,dispose() {
-      cancelAnimationFrame(frame);
+      pause();
       clearTimeout(resizeTimer);
       resize.disconnect();
       canvas.removeEventListener('webglcontextlost',lost);
       canvas.removeEventListener('webglcontextrestored',restored);
-      listen(false);
       page?.removeAttribute('data-hl-painted');
       canvas.remove();
     }});
@@ -284,13 +305,29 @@ export function installBackdrop(createBeatTap, host = createHostAdapter()) {
   }
   const observer = new MutationObserver(records => {
     if (records.some(r=>r.attributeName==='data-hl-scene')) refresh();
-    if (records.some(r => r.type==='attributes' || [...r.addedNodes,...r.removedNodes].some(n =>
-      n.nodeType===1 && (n.matches(selector) || n.querySelector(selector))))) scan();
+    const changedCovers = new Set();
+    let layoutChanged = false;
+    for (const record of records) {
+      if (record.type==='attributes') {
+        if (record.attributeName==='data-hl-layout') layoutChanged = true;
+        else if (record.target.matches(coverSelector)) changedCovers.add(record.target.closest(selector));
+        continue;
+      }
+      for (const node of [...record.addedNodes,...record.removedNodes]) {
+        if (node.nodeType!==1) continue;
+        if (node.matches(selector) || node.querySelector(selector)) layoutChanged = true;
+        if (node.matches('img') || node.querySelector('img')) changedCovers.add(record.target.closest(selector));
+      }
+    }
+    if (layoutChanged) scan();
+    for (const layout of changedCovers) views.get(layout)?.update();
   });
-  observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-hl-layout','data-hl-scene']});
-  document.addEventListener('load',event => {
+  observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-hl-layout','data-hl-scene','src','srcset']});
+  function coverChanged(event) {
     if (event.target.matches?.(coverSelector)) views.get(event.target.closest(selector))?.update();
-  },true);
+  }
+  document.addEventListener('load',coverChanged,true);
+  document.addEventListener('error',coverChanged,true);
   function refresh() { for (const view of views.values()) view.update(); }
   document.addEventListener('visibilitychange',refresh);
   reduced.addEventListener('change',refresh);

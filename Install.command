@@ -1,13 +1,13 @@
 #!/bin/zsh
 # [INPUT]: 同目录的签名应用或构建源码、官方网易云和当前用户的运行环境。
 # [OUTPUT]: 解除同包应用与卸载命令的下载隔离，安装并校验 MeloLyrics 登录项，退出并重新打开网易云音乐。原名 HyperLyrics 的部署由 single-dock 迁移。
-#           找不到 Node 22 时才下载专用运行环境。专用运行环境卸载后仍保留，重新部署直接复用。
-#           按磁盘上的大小写识别官方网易云，兼容 App Store 新装的 NeteaseMusic.app。
+#           仅使用能验证版本的绝对 Node 路径。找不到 Node 22 时才下载专用运行环境。专用运行环境卸载后仍保留，重新部署直接复用。
+#           按磁盘上的大小写识别官方网易云。重开时跳过缺少应用路径的进程记录。
 # [POS]: 从 Finder 部署发布包。用户只需放行本命令一次。single-dock 负责安装事务与 Dock。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -eu
 cd "${0:A:h}"
-[[ -d /Applications/NetEaseMusic.app ]] || { print -u2 '请先将网易云音乐放到「应用程序」文件夹，再双击此命令。'; exit 1; }
+[[ -d /Applications/NetEaseMusic.app || -d /Applications/NeteaseMusic.app ]] || { print -u2 '请先将网易云音乐放到「应用程序」文件夹，再双击此命令。'; exit 1; }
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/melolyrics.XXXXXXXX")
 runtime_stage=''
 trap '/bin/rm -rf -- "$work"; if [[ -n $runtime_stage ]]; then /bin/rm -rf -- "$runtime_stage"; fi' EXIT
@@ -24,12 +24,13 @@ fi
 # 只处理已知文件，不处理整个目录：第三方解压工具会把文件直接放进「下载」。
 /usr/bin/xattr -dr com.apple.quarantine "$app"
 if [[ -f ./Uninstall.command ]]; then /usr/bin/xattr -dr com.apple.quarantine ./Uninstall.command; fi
+official="$("$app/Contents/MacOS/single-dock" official-path)"
 support="$HOME/Library/Application Support/io.github.hypersheep1.hyperlyrics"
 export PATH="$support/runtime/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 runtime=''
 for dir in "${path[@]}"; do
   candidate="$dir/node"
-  if [[ -x $candidate ]] && "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+  if [[ $dir == /* && -f $candidate && -x $candidate ]] && "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
     runtime="$candidate"
     break
   fi
@@ -61,17 +62,21 @@ export MELOLYRICS_NODE="$runtime"
 "$app/Contents/MacOS/single-dock" verify
 # 普通会话和已载入旧界面的会话都需要重新载入。等待官方客户端正常退出。
 # 宗卷不区分大小写，App Store 新装的目录是 NeteaseMusic.app。两边都还原成磁盘拼写再比较。
-/usr/bin/osascript -l JavaScript <<'JXA'
-ObjC.import('AppKit');
-const official = ObjC.unwrap($.NSURL.fileURLWithPath('/Applications/NetEaseMusic.app').URLByResolvingSymlinksInPath.path);
-const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.netease.163music');
-for (let i = 0; i < apps.count; i++) {
-  const app = apps.objectAtIndex(i);
-  if (ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path) !== official) continue;
-  if (!app.terminate) throw Error('网易云拒绝退出。请退出后再打开网易云。');
-  for (let n = 0; n < 100 && !app.isTerminated; n++) delay(.1);
-  if (!app.isTerminated) throw Error('已完成安装。网易云仍在退出，退出后重新打开即可。');
+/usr/bin/osascript -l JavaScript - "$official" <<'JXA'
+function run(argv) {
+  ObjC.import('AppKit');
+  const official = argv[0];
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.netease.163music');
+  for (let i = 0; i < apps.count; i++) {
+    const app = apps.objectAtIndex(i);
+    const url = app.bundleURL;
+    if (!url || url.isNil()) continue;
+    if (ObjC.unwrap(url.URLByResolvingSymlinksInPath.path) !== official) continue;
+    if (!app.terminate) throw Error('网易云拒绝退出。请退出后再打开网易云。');
+    for (let n = 0; n < 100 && !app.isTerminated; n++) delay(.1);
+    if (!app.isTerminated) throw Error('已完成安装。网易云仍在退出，退出后重新打开即可。');
+  }
 }
 JXA
-/usr/bin/open /Applications/NetEaseMusic.app
+/usr/bin/open "$official"
 print '部署完成。打开一首歌的歌词页即可使用。之后有新版时会自动更新。需要恢复原版时，双击同目录的 Uninstall.command。'

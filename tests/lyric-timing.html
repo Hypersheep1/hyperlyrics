@@ -1,0 +1,226 @@
+<!doctype html>
+<!--
+  [INPUT]: 序列化正式歌词渲染器，注入原生歌词列表、合成 YRC 和播放器时钟。
+  [OUTPUT]: 核对重复句的逐词归属、希腊词尾匹配、实际定位指令、时间索引、前奏键盘入口、暂停恢复、滑块量化、双向后备填色与帧异常恢复。
+  [POS]: 每个用例使用独立文档。逐项记录实测值，保留同批对照结果。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>歌词时间回归</title>
+<pre id="result">正在检查歌词时间…</pre>
+<script type="module">
+import { createHostAdapter } from '../src/host.mjs';
+import { createWordEmphasis } from '../src/word-emphasis.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
+
+const results=[];
+async function test(id, expected, run) {
+  try {
+    const actual=await run();
+    results.push({id,expected,actual,passed:JSON.stringify(expected)===JSON.stringify(actual)});
+  } catch(error) {
+    results.push({id,expected,error:error.message,passed:false});
+  }
+}
+
+async function fixture({lines, yrc=[], at=5, step='any', precise=true, unmeasurable=false, onPaint}, verify) {
+  const frame=document.createElement('iframe');
+  frame.width=460;
+  frame.height=500;
+  document.body.append(frame);
+  try {
+    const win=frame.contentWindow, doc=win.document;
+    doc.body.innerHTML=`<style>
+      .area {height:450px}
+      [data-hl-layout] .hl-stage {inset:0;--hl-size:22px}
+    </style><main class="VinylPageContainer_test">
+      <div data-hl-layout="portrait"><div class="area lyric-mode"><ul class="lyric"></ul></div></div>
+      <div class="page-footer"><div class="slider-vinyl"><input type="range" min="0" max="1000" step="${step}" value="${at}"></div></div>
+    </main>`;
+    const list=doc.querySelector('ul'), slider=doc.querySelector('input');
+    const playing={resourceTrackId:'123',playingState:1}, seeks=[];
+    const store={getState:()=>({playing}),dispatch(action){
+      if(action.type==='playing/setPlayingPosition') seeks.push(action.payload.duration);
+    }};
+    let send;
+    const stream={source:{},subscribe(fn){send=fn;return {unsubscribe(){send=undefined;}};}};
+    list.__reactFiberTest={memoizedProps:{store,lyricLines:[]},
+      memoizedState:{memoizedState:{deps:precise?[stream]:[]}}};
+    for(const [time,text] of lines) {
+      const line=doc.createElement('li'), paragraph=doc.createElement('p');
+      line.className='line';
+      line.dataset.time=time;
+      paragraph.textContent=text;
+      line.append(paragraph);
+      list.append(line);
+    }
+    const response=async()=>({json:async()=>({yrc:{lyric:yrc.map(([ms,text,duration=500])=>`[${ms},${duration}](${ms},${duration},0)${text}`).join('\n')}})});
+    if(unmeasurable) win.Range.prototype.getClientRects=()=>[];
+    const createWords=win.Function('return '+createWordEmphasis)();
+    const words=onPaint ? (...args)=>{
+      const draw=createWords(...args);
+      return (...frame)=>{onPaint();draw(...frame);};
+    } : createWords;
+    win.Function('location','fetch','host','words',lyricMotionCall('words'))(
+      {protocol:'orpheus:'},response,createHostAdapter(),words);
+    const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
+    async function update() {
+      const end=win.performance.now()+75;
+      do {await paint();} while(win.performance.now()<end);
+    }
+    const active=()=>doc.querySelector('.hl-line[aria-current="true"]');
+    const read=()=>active()?.dataset.time;
+    const sample=seconds=>send({current:seconds});
+    const clock=(ahead=0)=>win.__hlBeatClock(win.performance.now()+ahead)?.position;
+    const click=time=>doc.querySelector(`.hl-line[data-time="${time}"]`).click();
+    await update();
+    if(precise) sample(at);
+    await update();
+    return await verify({win,doc,list,slider,playing,seeks,active,read,sample,click,update,clock});
+  } finally {
+    frame.remove();
+  }
+}
+
+const repeated={lines:[[5,'回声'],[20,'回声']],yrc:[[5000,'回声']]};
+await test('L26','5',()=>fixture(repeated,({read})=>read()));
+await test('L27',20,()=>fixture(repeated,async ({click,seeks,active,update})=>{
+  click(20);
+  await update();
+  if(seeks[0]===20 && active()?.querySelector('.hl-words')) return '无 YRC 行获得逐词填色';
+  return seeks[0];
+}));
+await test('L28','20',()=>fixture({...repeated,at:20,yrc:[...repeated.yrc,[20000,'回声']]},({read})=>read()));
+await test('L28 偏移及相邻重复句',[5.3,6.3],()=>fixture({
+  lines:[[5,'回声'],[6,'回声']],yrc:[[5300,'回声'],[6300,'回声']],at:6.3
+},({click,seeks})=>{click(5);click(6);return seeks;}));
+await test('L28 稀疏相邻句优先给较近的一行',[5,6.1],()=>fixture({
+  lines:[[5,'回声'],[6,'回声']],yrc:[[6100,'回声']]
+},({click,seeks})=>{click(5);click(6);return seeks;}));
+await test('L28 容差边界',[7,20],()=>fixture({
+  lines:[[5,'初'],[20,'末']],yrc:[[7000,'初'],[22001,'末']],at:7
+},({click,seeks})=>{click(5);click(20);return seeks;}));
+await test('L29','12',()=>fixture({lines:[[20,'末'],[5,'初'],[12,'中']],at:14},({read})=>read()));
+
+await test('L30',[5000,true,true],()=>fixture(repeated,async ({playing,clock})=>{
+  await new Promise(resolve=>setTimeout(resolve,1150));
+  const before=clock();
+  playing.playingSpeed=.5;
+  playing.playingState=2;
+  const first=clock(), later=clock(200);
+  return [before,first>=5000 && first<=5050,later-first>=95 && later-first<=110];
+}));
+await test('M3 面板重建且滑块缺席',[true,true],()=>fixture(repeated,async ({list,slider,playing,sample,clock,update})=>{
+  playing.playingState=2;
+  sample(5);
+  const replacement=list.cloneNode(true);
+  replacement.__reactFiberTest=list.__reactFiberTest;
+  list.replaceWith(replacement);
+  slider.remove();
+  await update();
+  const resumed=clock(), stalled=clock(10000);
+  sample(7);
+  return [resumed>=5000 && resumed<=5500 && stalled===6000,clock()>=7000 && clock()<=7050];
+}));
+
+const coarse={lines:[[5,'旧句'],[5.25,'新句'],[6,'拖动句'],[20,'定位句']],at:5.35};
+for(const [id,step,value] of [['L47','1',5],['L48','.1',5.4]]) {
+  await test(id,[value,5350,'5.25'],()=>fixture({...coarse,step},({slider,clock,read})=>
+    [slider.valueAsNumber,clock(),read()]));
+}
+await test('A02 暂停拖动与真实定位',[6000,6000,6350,20000],()=>fixture({...coarse,step:'1'},async ({win,slider,sample,clock,update})=>{
+  const rail=slider.closest('.slider-vinyl');
+  sample(5.85);
+  rail.classList.add('dragging');
+  slider.value=6;
+  const duringDrag=clock();
+  slider.dispatchEvent(new win.Event('input',{bubbles:true}));
+  rail.classList.remove('dragging');
+  const beforeSample=clock();
+  sample(6.35);
+  await update();
+  const afterSample=clock();
+  slider.value=20;
+  return [duringDrag,beforeSample,afterSample,clock()];
+}));
+await test('A02 仅有滑块',[6000,'6'],()=>fixture({...coarse,step:'1',precise:false},async ({slider,clock,read,update})=>{
+  slider.value=6;
+  await update();
+  return [clock(),read()];
+}));
+
+await test('L34 / L35',[['5','false'],['5','true'],['20','true']],()=>fixture({
+  lines:[[5,'首句'],[20,'下一句']],at:0
+},async ({doc,slider,sample,update})=>{
+  const tabStops=()=>Array.from(doc.querySelectorAll('.hl-stage .hl-line[tabindex="0"]:not(.hl-offscreen)'),
+    button=>[button.dataset.time,button.getAttribute('aria-current')]).flat();
+  const result=[tabStops()];
+  for(const time of [5,21]) {
+    slider.value=time;
+    sample(time);
+    await update();
+    result.push(tabStops());
+  }
+  return result;
+}));
+
+for(const [id,text,timing] of [
+  ['L36','ΚΟΣΜΟΣ','ΚΟΣΜΟΣ'],
+  ['L37','κόσμος','κόσμος'],
+  ['L36 混合原文','¡İ, ΚΟΣΜΟΣ 🎶 世界!','İ ΚΟΣΜΟΣ 世界']
+]) {
+  await test(id,text,()=>fixture({lines:[[0,text]],yrc:[[0,timing]],at:.2},
+    ({active})=>[...active()?.querySelectorAll('.hl-words > span')||[]].map(word=>
+      [...word.childNodes].filter(node=>node.nodeType===3).map(node=>node.textContent).join('')).join('')));
+}
+
+for(const [id,dir,text,angle] of [['L50','rtl','سلام','270deg'],['L51','ltr','home','90deg']]) {
+  for(const duration of [500,3000]) {
+    await test(id+' 后备 '+duration,[dir,'partial',angle,'text'],()=>fixture({
+      lines:[[0,text]],yrc:[[0,text,duration]],at:duration/3000,unmeasurable:true
+    },({win,doc,active})=>{
+      doc.documentElement.dir='rtl';
+      active().querySelector('p').dir=dir;
+      const word=active().querySelector('.hl-words > span'), style=win.getComputedStyle(word);
+      const gradient=style.backgroundImage.includes('to right')?'90deg':
+        style.backgroundImage.includes('to left')?'270deg':style.backgroundImage.match(/linear-gradient\(([^,]+)/)?.[1];
+      return [style.direction,word.dataset.fill,gradient,style.webkitBackgroundClip];
+    }));
+  }
+}
+
+for(const persistent of [false,true]) {
+  let remaining=0, faults=0, paints=0;
+  const id=persistent?'O-02 持续失败':'O-02 单次失败';
+  function onPaint() {
+    if(remaining>0) {
+      remaining--;
+      faults++;
+      throw Error(id);
+    }
+    paints++;
+  }
+  await test(id,true,()=>fixture({...repeated,onPaint},async ({win,update})=>{
+    win.addEventListener('error',event=>{if(event.error?.message===id) event.preventDefault();});
+    const reports=[], initial=paints;
+    win.hlModuleFailed=message=>reports.push(message);
+    remaining=persistent?Infinity:1;
+    if(persistent) await new Promise(resolve=>win.setTimeout(resolve,650));
+    else await update();
+    const paused=paints===initial, blocked=persistent && paused;
+    if(persistent) {
+      remaining=0;
+      await new Promise(resolve=>win.setTimeout(resolve,600));
+    }
+    const failures=win.__hlFailures||[];
+    const recorded=reports.length===1 && failures.length===1 && failures[0]===reports[0] && failures[0].includes(id);
+    const recovered=paints>initial, bounded=persistent ? blocked && faults>=2 && faults<=4 : faults===1;
+    return recorded && recovered && bounded ? true : {recorded,recovered,blocked,faults,reports};
+  }));
+}
+
+const result=document.querySelector('#result');
+result.textContent=JSON.stringify(results);
+result.dataset.status=results.every(test=>test.passed)?'passed':'failed';
+</script>

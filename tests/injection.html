@@ -1,0 +1,128 @@
+<!doctype html>
+<!--
+  [INPUT]: 回环矩阵提供正式注入源码。Chromium 提供 DOM 与 CSSOM。
+  [OUTPUT]: 检查初始化、动态插入和属性变更时的内联字体。检查图标字体和后备栈。核对封面、逐词和背景的注入依赖。
+  [POS]: 在独立页面内验证当前页和新文档的注入。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>页面注入回归</title>
+<pre id="result">正在验证页面注入…</pre>
+<script type="module">
+import source from './injection-source.mjs';
+
+const result=document.querySelector('#result');
+const check=(ok,message)=>{if(!ok) throw Error(message);};
+const paint=()=>new Promise(requestAnimationFrame);
+const inject=win=>win.Function('location',source)({protocol:'orpheus:'});
+async function inPage(run) {
+  const frame=document.createElement('iframe');
+  document.body.append(frame);
+  try { await run(frame.contentWindow,frame.contentDocument); }
+  finally { frame.remove(); }
+}
+
+async function verifyEntry(delayed) {
+  await inPage(async (win,doc)=>{
+    const body=doc.body;
+    const cover='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%224%22 height=%224%22%3E%3Crect width=%224%22 height=%224%22 fill=%22red%22/%3E%3C/svg%3E';
+    body.innerHTML=`<main class="VinylPageContainer_test">
+      <section class="VinylPageLayoutContainer_test">
+        <div data-testid="tid_vinylcover_cover"><img src="${cover}"></div>
+        <div class="display"><div class="TrackDisplayContainer_test">
+          <div class="area lyric-mode" style="height:300px"><ul class="lyric">
+            <li class="line" data-time="1"><p>第一句</p></li>
+          </ul></div>
+        </div></div>
+      </section>
+      <div class="page-footer">
+        <div class="slider-vinyl"><div class="track"></div><input type="range" max="100" step=".1" value="1.5"></div>
+        <div class="vinyl-page-bar-wrapper"><div class="middle"></div></div>
+      </div>
+    </main>`;
+    const playing={resourceTrackId:'7',playingState:1,playingVolume:.2,playingMode:'playOrder'};
+    body.querySelector('.middle').__reactFiberTest={memoizedProps:{store:{
+      getState:()=>({playing}),subscribe:()=>()=>{},dispatch(){},
+    }}};
+    const greetings=[];
+    win.hlMenuRequest=value=>greetings.push('menu:'+value);
+    win.hlUpdateRequest=value=>greetings.push('update:'+value);
+    win.fetch=async url=>{
+      if(!url.includes('/api/song/lyric/')) throw Error('意外请求 '+url);
+      return {json:async()=>({yrc:{lyric:'[1000,3000](1000,3000,0)第一句'}})};
+    };
+    if(delayed) body.remove();
+    inject(win);
+    if(delayed) {
+      check(!doc.getElementById('hl-playback-style') && !greetings.length,'新文档在 body 就绪前挂载');
+      doc.documentElement.append(body);
+      doc.dispatchEvent(new win.Event('DOMContentLoaded'));
+    }
+    const name=delayed?'新文档':'当前页';
+    const deadline=performance.now()+1500;
+    const art=()=>body.querySelector('.hl-artwork')?.style.getPropertyValue('--hl-art-image');
+    const word=()=>body.querySelector('.hl-words :is(.hl-phrase,.hl-word)');
+    while(!win.__hlFailures?.length && !(art() && word()) && performance.now()<deadline) await paint();
+    const readings={failures:[...win.__hlFailures],cover:Boolean(art()),word:Boolean(word()),
+      background:Boolean(doc.getElementById('hl-backdrop-style')),greetings};
+    console.log(name,JSON.stringify(readings));
+    check(!readings.failures.length,name+'注入失败 '+JSON.stringify(readings.failures));
+    check(readings.cover && readings.word && readings.background,name+'缺少封面、逐词或背景 '+JSON.stringify(readings));
+    check(greetings.join(',')==='menu:hello,update:hello',name+'缺少桥接问候');
+    check(typeof win.__hlBeatClock==='function' && win.__hlBeatClock(win.performance.now())?.track==='7',name+'未接上宿主播放时钟');
+  });
+}
+
+try {
+  await inPage(async (win,doc)=>{
+    doc.body.innerHTML=`<p id="long" style="FONT-FAMILY: Arial !important">已有长写</p>
+      <p id="short" style="FoNt : 16px Helvetica">已有简写</p>
+      <p id="control" style="font-family: MiSans">小写对照</p>`;
+    const font=id=>doc.getElementById(id).style.fontFamily;
+    const computedSystem=id=>font(id).startsWith('system-ui');
+    const validBefore=[font('long'),font('short'),font('control')];
+    check(validBefore.join(',')==='Arial,Helvetica,MiSans','CSSOM 未解析测试字体');
+    inject(win);
+    const added=doc.createElement('section');
+    added.innerHTML='<p id="added" style="FONT-FAMILY: Helvetica">新增子节点</p>';
+    doc.body.append(added);
+    const modified=doc.createElement('p');
+    doc.body.append(modified);
+    await paint();
+    modified.setAttribute('style','FONT-FAMILY: Arial');
+    await paint();
+    const readings={long:font('long'),short:font('short'),added:font('added'),
+      control:font('control'),modified:modified.style.fontFamily};
+    console.log(JSON.stringify(readings));
+    check(computedSystem('control') && readings.modified.startsWith('system-ui'),'小写或属性变更对照失败');
+    check(computedSystem('long') && computedSystem('short') && computedSystem('added'),'初始或新增节点漏改内联字体 '+JSON.stringify(readings));
+    check(doc.getElementById('long').style.getPropertyPriority('font-family')==='important','丢失字体声明优先级');
+  });
+  await inPage(async (win,doc)=>{
+    doc.head.insertAdjacentHTML('beforeend',`<style>
+      #rule {font-family:dolphin, Arial}
+      #similar {font-family:"dolphin, Arial", Helvetica}
+    </style>`);
+    doc.body.innerHTML=`<p id="rule"></p><p id="similar"></p>
+      <p id="single" style="font-family:dolphin"></p>
+      <p id="fallback" style="font-family:'Dolphin-S', Helvetica"></p>`;
+    const font=id=>win.getComputedStyle(doc.getElementById(id)).fontFamily;
+    const before=[font('single'),font('fallback'),font('rule')];
+    check(before.join(' ').toLowerCase().includes('dolphin-s'),'CSSOM 未解析带引号的字体族');
+    inject(win);
+    const after=[font('single'),font('fallback'),font('rule')];
+    console.log(JSON.stringify({before,after,similar:font('similar')}));
+    check(after[0]===before[0] && font('similar').startsWith('system-ui'),'单一图标字体或相似名称对照失败');
+    check(after.every((family,i)=>family===before[i]),'误改图标字体栈 '+JSON.stringify({before,after}));
+  });
+  await verifyEntry(false);
+  await verifyEntry(true);
+  result.dataset.status='passed';
+  result.textContent='字体及两条页面注入路径均通过';
+} catch(error) {
+  result.dataset.status='failed';
+  result.textContent=error.message;
+}
+</script>
+</html>

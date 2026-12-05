@@ -1,0 +1,168 @@
+<!doctype html>
+<!--
+  [INPUT]: 回环运行器提供正式注入源码。假宿主提供先挂载的队列外壳和迟到内容。
+  [OUTPUT]: 逐帧检查空壳是否可见。宿主外壳带底色、背景模糊和阴影，任一项露出都算闪帧。覆盖首开时空壳被替换、壳内先放加载占位、播放页打开 1 秒内宿主尚未加 vinyl-mode、慢挂载取消、其他侧栏及原版对照。
+  [POS]: 使用浏览器实际样式和几何，在离线页面通过定制视图键触发宿主队列。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>队列过渡回归</title>
+<style>
+body {margin:0;background:#161921;}
+.SideSheetWrapper_fixture {position:fixed;inset:0;z-index:8;pointer-events:none;}
+.cmd-sidesheet-inner {position:absolute;right:0;top:50px;width:170px;height:200px;background:rgba(255,255,255,.8);border-radius:14px;
+  -webkit-backdrop-filter:blur(40px);backdrop-filter:blur(40px);box-shadow:0 8px 24px #0006;pointer-events:auto;animation:host-enter 120ms ease-out both;}
+@keyframes host-enter {from {transform:translateX(105%)} to {transform:none}}
+@media(prefers-reduced-motion:reduce) {.cmd-sidesheet-inner {animation:none}}
+</style>
+<main class="VinylPageContainer_fixture">
+  <div><section class="VinylPageLayoutContainer_fixture">
+    <div class="display"><div class="TrackTitleContainer_fixture"><div class="title">曲目</div></div>
+      <div class="TrackDisplayContainer_fixture"><ul class="tab-group"><li class="tab active">歌词</li></ul></div>
+    </div>
+  </section></div>
+  <footer class="page-footer"><div class="middle"><button data-testid="tid_playbar_playlist_btn">队列</button></div></footer>
+</main>
+<pre id="result">正在采样队列过渡…</pre>
+<script type="module">
+import source from './injection-source.mjs';
+const result=document.querySelector('#result');
+const query=selector=>document.querySelector(selector);
+const page=query('main');
+const paint=()=>new Promise(requestAnimationFrame);
+const check=(ok,message)=>{if(!ok) throw Error(message);};
+const cases={};
+let opens=0,closes=0,delay=220,variant='normal',wrapper,panel;
+function sheet(label) {
+  const shell=document.createElement('div');
+  shell.className='SideSheetWrapper_fixture';
+  shell.innerHTML='<div class="cmd-sidesheet cmd-sidesheet-right"><div class="cmd-sidesheet-mask"></div>'+
+    '<div class="cmd-sidesheet-inner cmd-sidesheet-inner-wrap cmd-sidesheet-animation-content_show_right" role="dialog"><div class="cmd-sidesheet-content"><div class="cmd-sidesheet-body"></div></div></div></div>';
+  shell.querySelector('.cmd-sidesheet-body').textContent=label;
+  document.body.append(shell);
+  return shell;
+}
+// replaced：首个空壳 40 毫秒后被新壳替换。placeholder：壳内先放无文字的加载占位。
+function mountShell() {
+  wrapper=sheet('');
+  panel=wrapper.querySelector('.cmd-sidesheet-inner');
+  if(variant==='placeholder') panel.querySelector('.cmd-sidesheet-body').innerHTML='<div class="cmd-loading"><i></i></div>';
+}
+function nativeOpen() {
+  opens++;
+  setTimeout(()=>{
+    mountShell();
+    if(variant==='replaced') setTimeout(()=>{wrapper.remove();mountShell();},40);
+    setTimeout(()=>{
+      const target=wrapper;
+      const content=document.createElement('div');
+      content.id='page_pc_playlist';
+      content.textContent='队列内容';
+      const close=()=>{
+        closes++;
+        target.querySelector('.cmd-sidesheet-inner').classList.add('content_hide');
+        setTimeout(()=>target.remove(),190);
+      };
+      content.__reactFiberTest={memoizedProps:{onCancel:close,onClose:close}};
+      target.querySelector('.cmd-sidesheet-body').replaceChildren(content);
+    },delay);
+  },18);
+}
+function sample() {
+  const style=getComputedStyle(panel),r=panel.getBoundingClientRect();
+  const covered=r.width>0 && r.height>0 && r.right>0 && r.left<innerWidth && r.bottom>0 && r.top<innerHeight &&
+    style.display!=='none' && style.visibility==='visible' && Number(style.opacity)>.01 && Number(getComputedStyle(wrapper).opacity)>.01;
+  return {phase:wrapper.querySelector('#page_pc_playlist')?'content':'shell',color:style.backgroundColor,
+    backdrop:style.backdropFilter,shadow:style.boxShadow,visible:covered,rect:[r.x,r.y,r.width,r.height].map(Math.round)};
+}
+async function until(predicate,ms=1200) {
+  const deadline=performance.now()+ms;
+  while(!predicate() && performance.now()<deadline) await paint();
+  return Boolean(predicate());
+}
+async function record(name) {
+  const frames=[];
+  const deadline=performance.now()+delay+500;
+  do {
+    await paint();
+    frames.push(sample());
+  } while(!wrapper.querySelector('#page_pc_playlist') && performance.now()<deadline);
+  check(wrapper.querySelector('#page_pc_playlist'),name+' 假宿主未挂载内容');
+  const empty=frames.filter(frame=>frame.phase==='shell');
+  check(empty.length>=2,name+' 未采到内容缺席的逐帧外壳');
+  // 空壳透明底仍会绘制背景模糊与阴影。可见即闪帧。
+  const flash=empty.filter(frame=>frame.visible).length;
+  cases[name]={frames,emptyFrames:empty.length,flashFrames:flash};
+  return flash;
+}
+try {
+  document.body.classList.add('vinyl-mode');
+  query('.middle').__reactFiberTest={memoizedProps:{store:{getState:()=>({playing:{playingState:1,playingMode:'playOrder',playingVolume:.3}}),
+    subscribe:()=>()=>{},dispatch(){}}}};
+  const native=query('[data-testid="tid_playbar_playlist_btn"]');
+  native.onclick=nativeOpen;
+  Function('location','localStorage',source)({protocol:'orpheus:'},{getItem:()=>null,setItem(){}});
+  check(await until(()=>document.body.hasAttribute('data-hl-queue-frame')),'定制队列未装配');
+  const queue=query('.hl-view-queue');
+  const existingEmpty=sheet('').querySelector('.cmd-sidesheet-inner');
+  const unrelated=sheet('其他侧栏');
+  const otherPanel=unrelated.querySelector('.cmd-sidesheet-inner');
+  const otherStyle=()=>[otherPanel.offsetWidth,getComputedStyle(otherPanel).backgroundColor,
+    getComputedStyle(otherPanel).visibility,getComputedStyle(otherPanel).animationName].join('/');
+  const initial=otherStyle();
+  queue.click();
+  check(opens===1 && await until(()=>wrapper?.isConnected),'定制队列未发出原生打开');
+  check(otherStyle()===initial,'等待队列时修改了其他侧栏');
+  const laterPanel=sheet('随后挂载的其他侧栏').querySelector('.cmd-sidesheet-inner');
+  await paint();
+  const nativeColor='rgba(255, 255, 255, 0.8)';
+  check([existingEmpty,laterPanel].every(node=>node.offsetWidth===170 && getComputedStyle(node).backgroundColor===nativeColor),
+    '等待期间修改了原有空侧栏或同时挂载的独立侧栏');
+  const normalFlash=await record('normal');
+  check(await until(()=>Number(getComputedStyle(panel).opacity)>.9),'已挂载队列没有显示');
+  check(getComputedStyle(panel).backgroundColor==='rgba(0, 0, 0, 0)','队列接管后仍绘制壳的宿主背景');
+  check(otherStyle()===initial,'已打开队列修改了其他侧栏');
+  queue.click();
+  check(await until(()=>!wrapper.isConnected),'原生队列未关闭');
+
+  const firstOpen={};
+  // 宿主在播放页打开 1 秒后、指针离开顶栏 1 秒后才给 body 加 vinyl-mode。定制队列不能依赖它。
+  for(const name of ['replaced','placeholder','entering']) {
+    variant=name;
+    document.body.classList.toggle('vinyl-mode',name!=='entering');
+    queue.click();
+    check(await until(()=>wrapper?.isConnected && wrapper.querySelector('.cmd-sidesheet-body')),name+' 未出现原生空壳');
+    firstOpen[name]=await record(name);
+    queue.click();
+    check(await until(()=>!wrapper.isConnected),name+' 原生队列未关闭');
+  }
+  variant='normal';
+  document.body.classList.add('vinyl-mode');
+  const base=[opens,closes];
+  delay=1800;
+  queue.click();
+  queue.click();
+  check(await until(()=>wrapper?.isConnected),'慢挂载未出现原生空壳');
+  const slowFlash=await record('cancelled');
+  check(await until(()=>!wrapper.isConnected) && opens===base[0]+1 && closes===base[1]+1 && page.dataset.hlView==='lyrics',
+    '慢挂载关闭后最终状态错误或重发原生动作');
+
+  const select=query('.hl-layout-select');
+  delay=220;
+  queue.click();
+  check(await until(()=>wrapper?.isConnected),'原版往返未出现原生空壳');
+  select.value='original';select.onchange();
+  check(!wrapper.querySelector('[data-hl-queue-shell]'),'原版残留空壳标记');
+  const originalFlash=await record('original');
+  check(originalFlash>0 && otherStyle()===initial,'原版没有保留宿主侧栏展示');
+  check(!normalFlash && !slowFlash && !firstOpen.replaced && !firstOpen.placeholder && !firstOpen.entering,
+    '定制队列空壳闪帧：普通 '+normalFlash+'，慢挂载取消 '+slowFlash+'，空壳替换 '+firstOpen.replaced+'，加载占位 '+firstOpen.placeholder+'，无 vinyl-mode '+firstOpen.entering);
+  result.dataset.status='passed';
+  result.textContent=JSON.stringify({cases,opens,closes});
+} catch(error) {
+  result.dataset.status='failed';
+  result.textContent=JSON.stringify({error:error.message,cases,opens,closes});
+}
+</script>
+</html>

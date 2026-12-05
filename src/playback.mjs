@@ -1,18 +1,21 @@
 /**
- * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
- * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页移动，星标和音量与网易云同步。
- *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择，队列气泡指向队列键。
+ * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。封面工厂同步图片与动画。队列工厂开关原生播放列表并写入右栏几何。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
+ * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页的当前分页层移动，星标和音量与网易云同步。巡检回读宿主音量并补回缺失的模式按钮。
+ *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键以 playback-queue.mjs 的请求状态为准，切换歌词、队列与居中封面。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
- *           顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
+ *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
+ *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
  * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
+import { createPlaybackArtwork } from './playback-artwork.mjs';
+import { createPlaybackQueue } from './playback-queue.mjs';
 
-export function installPlayback(css, host = createHostAdapter()) {
+export function installPlayback(css, host = createHostAdapter(), createArtwork = createPlaybackArtwork, createQueue = createPlaybackQueue) {
   if (location.protocol !== 'orpheus:') return;
   if (!document.head || !document.body) {
-    document.addEventListener('DOMContentLoaded', () => installPlayback(css, host), { once: true });
+    document.addEventListener('DOMContentLoaded', () => installPlayback(css, host, createArtwork, createQueue), { once: true });
     return;
   }
   const controlsVersion = '5';
@@ -28,6 +31,8 @@ export function installPlayback(css, host = createHostAdapter()) {
   style.textContent = css;
   document.head.append(style);
   const mounts = new Map();
+  const playlist = createQueue(host, () => { for (const item of mounts.values()) refreshViews(item); });
+  const restoringBars = new WeakSet();
   const wideWindow=matchMedia('(min-aspect-ratio:33/25)');
   let preferred;
   try { preferred = localStorage.getItem('hl-playback-layout'); } catch {}
@@ -35,93 +40,25 @@ export function installPlayback(css, host = createHostAdapter()) {
   let lyricsShown = true;
   try { lyricsShown = localStorage.getItem('hl-lyrics') !== 'off'; } catch {}
 
-  function loadArtwork(state,image,url) {
-    if(state.imageUrl!==url) {
-      state.imageUrl=url;
-      state.source='url('+JSON.stringify(url)+')';
-      state.requestSize=0;
-      state.request=null;
-    }
-    const pixels=Math.min(state.art.clientWidth,state.art.clientHeight)*devicePixelRatio;
-    const size=Math.min(2048,Math.ceil(pixels/128)*128);
-    const thumbnail=/([?&]thumbnail=)\d+y\d+(?=&|$)/;
-    if(!thumbnail.test(url) || size<=Math.max(state.requestSize,image.naturalWidth)) return;
-    const request=new Image();
-    state.request=request;
-    state.requestSize=size;
-    request.src=url.replace(thumbnail,(_,prefix)=>prefix+size+'y'+size);
-    request.decode().then(()=>{
-      if(state.request!==request || !state.art.isConnected || request.naturalWidth<image.naturalWidth) return;
-      state.source='url('+JSON.stringify(request.src)+')';
-      if(!state.swap) state.art.style.setProperty('--hl-art-image',state.source);
-    }).catch(()=>{ /* 高清图不可用时保留网易云详情页提供的图片。 */ });
-  }
-  function currentCoverScale(art) {
-    const transform=getComputedStyle(art).transform;
-    return transform==='none'?1:new DOMMatrixReadOnly(transform).a;
-  }
-  function updateCoverPlayback(state,playingState) {
-    // 队列切换期间会短暂进入 Stop。只有 Pause 和 Playing 改变封面尺寸。
-    if(playingState!==1 && playingState!==2) return;
-    const paused=playingState===1;
-    if(state.paused===paused) return;
-    const initial=state.paused===undefined;
-    state.paused=paused;
-    const end=paused ? .73 : 1;
-    const start=initial?end:currentCoverScale(state.art);
-    state.turn?.cancel();
-    state.art.toggleAttribute('data-hl-paused',paused);
-    if(start===end || state.art.parentElement?.dataset.hlLayout!=='wide' ||
-       matchMedia('(prefers-reduced-motion:reduce)').matches) return;
-    // 暂停时收拢，恢复时越过原尺寸再回稳。
-    const curve=paused
-      ? [[0,0],[33,.045],[67,.17],[100,.32],[133,.47],[167,.61],[200,.72],[267,.86],[333,.93],[433,.975],[533,.99],[700,1]]
-      : [[0,0],[33,.075],[67,.25],[100,.49],[133,.72],[167,.88],[200,.98],[233,1.045],[267,1.08],[300,1.09],[333,1.08],[400,1.05],[467,1.012],[533,.99],[600,.985],[767,1]];
-    const duration=curve[curve.length-1][0];
-    state.turn=state.art.animate(curve.map(([time,p])=>({
-      offset:time/duration,transform:'scale('+(start+(end-start)*p)+')'
-    })),{id:'hl-cover-playback',duration});
-  }
   function sync(layout, select) {
     const state=mounts.get(layout),page=state.page;
     select.value = preferred;
     if (preferred === 'original') {
       delete layout.dataset.hlLayout;
-      page?.removeAttribute('data-hl-player');
+      page.removeAttribute('data-hl-player');
+      page.removeAttribute('data-hl-view');
+      playlist.restoreAnchor(state);
+      state.tabTracker?.dispose();state.tabTracker=null;
+      state.pageMotion?.dispose();state.pageMotion=null;
+      state.railKeeper?.dispose();state.railKeeper=null;
+      state.reveal.clear();
+      state.artwork.clear();
       return;
     }
     const mode = preferred === 'auto' ? (wideWindow.matches ? 'wide' : 'portrait') : preferred;
     if (layout.dataset.hlLayout !== mode) layout.dataset.hlLayout = mode;
     if (page && page.dataset.hlPlayer!==mode) page.dataset.hlPlayer=mode;
-    const image = layout.querySelector(host.cover);
-    const url = image?.currentSrc || image?.src;
-    if(layout.dataset.hlLayout==='portrait' && state.turn?.id==='hl-cover-playback') state.turn.cancel();
-    if (!url) return;
-    const bar=layout.closest(host.page)?.querySelector('.page-footer #page_pc_mini_bar');
-    let track;
-    try { track=JSON.parse(bar?.getAttribute('data-log')||'{}').params?.s_cid; } catch {}
-    loadArtwork(state,image,url);
-    const changed=state.track && track && track!==state.track;
-    if(track) state.track=track;
-    if(changed && !state.paused && !matchMedia('(prefers-reduced-motion:reduce)').matches && layout.clientWidth) {
-      const start=currentCoverScale(state.art);
-      state.turn?.cancel();
-      clearTimeout(state.swap);
-      // 切歌时在谷底换图。四边关于中心对称。
-      const samples=[[0,1],[33,.974],[66,.933],[100,.891],[166,.821],[233,.785],[333,.749],
-        [466,.734],[533,.744],[600,.820],[666,.909],[733,.986],[800,1.021],[833,1.025],
-        [900,1.019],[1000,1.006],[1066,1],[1133,.998],[1333,1]];
-      state.turn=state.art.animate(samples.map(([time,scale])=>{
-        const value=time<466 ? .734+(start-.734)*(scale-.734)/.266 : scale;
-        return {offset:time/1333,transform:'scale('+value+')'};
-      }),{duration:1333});
-      state.swap=setTimeout(()=>{
-        state.art.style.setProperty('--hl-art-image',state.source);
-        state.swap=null;
-      },516);
-    } else if(!state.swap) {
-      state.art.style.setProperty('--hl-art-image',state.source);
-    }
+    state.artwork.sync();
   }
   function mountVolume(footer,store) {
     const group=document.createElement('div');
@@ -154,11 +91,10 @@ export function installPlayback(css, host = createHostAdapter()) {
     slider.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)) e.stopPropagation();};
     group.append(mute,slider,maximum);
     footer.append(group);
-    let last;
     function refresh(value) {
-      if(!Number.isFinite(value) || value===last || slider.matches(':active')) return;
-      last=value;
-      display(Math.round(value*100));
+      if(!Number.isFinite(value) || slider.matches(':active')) return;
+      const percent=Math.round(value*100);
+      if(slider.valueAsNumber!==percent || slider.getAttribute('aria-valuetext')!==percent+'%') display(percent);
     }
     const finishDrag=()=>requestAnimationFrame(()=>refresh(store.getState().playing.playingVolume));
     slider.addEventListener('pointerup',finishDrag);
@@ -193,14 +129,14 @@ export function installPlayback(css, host = createHostAdapter()) {
     }
     const motion=new MutationObserver(()=>{align();syncAnimation();});
     motion.observe(pane,{attributes:true,attributeFilter:['style']});
-    align();
+    align();syncAnimation();
     const visibility=new IntersectionObserver(([entry])=>{
       const shown=entry.intersectionRect.height;
       footer.toggleAttribute('data-hl-offstage',shown<1);
       page.toggleAttribute('data-hl-covered',shown>0 && shown>=entry.boundingClientRect.height-.5);
     },{root:page,threshold:[0,.001,.999,1]});
     visibility.observe(layout);
-    return {
+    return {pane,
       refresh(scene) {
         if(!scene) return;
         if(scene.wheeling || previousScroll || lastTab!==scene.classicModeTab) syncAnimation();
@@ -348,14 +284,17 @@ export function installPlayback(css, host = createHostAdapter()) {
       state.actions=actions;state.favorite=favorite;
       syncFavorite(state);
     }
-    if(!middle) return;
+    if(!middle || preferred==='original') return;
     const footer=middle.closest('.page-footer');
-    if(state.footer!==footer) {
+    if(state.footer!==footer || state.pageMotion?.pane!==layout.parentElement) {
       state.pageMotion?.dispose();
       state.pageMotion=followSongPage(layout,footer);
+    }
+    if(state.footer!==footer || !state.railKeeper) {
       state.railKeeper?.dispose();
       state.railKeeper=keepRail(footer,state);
       state.footer=footer;
+      state.artwork.updatePlayback(state.store?.getState().playing?.playingState);
     }
     const native=footer.querySelector('[data-testid="tid_redstar_btn"]');
     if(state.likeButton!==native) {
@@ -368,8 +307,12 @@ export function installPlayback(css, host = createHostAdapter()) {
       }
       syncFavorite(state);
     }
-    if(state.controls===middle && middle.querySelector(':scope > .hl-repeat')) {
+    if(state.controls===middle) {
+      const [shuffle,repeat]=state.modeButtons;
+      if(shuffle.parentNode!==middle) middle.prepend(shuffle);
+      if(repeat.parentNode!==middle) middle.append(repeat);
       if(state.volume.group.parentNode!==footer) footer.append(state.volume.group);
+      state.volume.refresh(state.store.getState().playing.playingVolume);
       return;
     }
     state.unsubscribe?.();
@@ -387,8 +330,14 @@ export function installPlayback(css, host = createHostAdapter()) {
     function choose(mode){store.dispatch({type:host.mode,payload:{playingMode:mode,HeartBeatFlage:false}});}
     shuffle.onclick=()=>choose(current()==='playRandom'?'playOrder':'playRandom');
     repeat.onclick=()=>choose(({playCycle:'playOneCycle',playOneCycle:'playOrder'})[current()]||'playCycle');
-    let last,lastTips;
+    let last,lastTips,lastPageState;
     function refresh() {
+      const hidden=store.getState()['page:vinylPage']?.externalBarHidden;
+      if(hidden!==true) restoringBars.delete(store);
+      else if(preferred!=='original' && layout.isConnected && page.contains(layout) && page.dataset.hlPlayer && !restoringBars.has(store)) {
+        restoringBars.add(store);
+        store.dispatch({type:host.updateVinylPage,payload:{externalBarHidden:false}});
+      }
       const snapshot=store.getState(),playing=snapshot.playing;
       syncTranslation(state,snapshot);
       const list=snapshot.playingList||{};
@@ -396,17 +345,23 @@ export function installPlayback(css, host = createHostAdapter()) {
       if(lastTips!==undefined && tips!==lastTips) {
         // 气泡在下一次渲染后挂载。连续数帧校正位置。
         let frames=20;
-        const step=()=>{placeQueueBubble(state);if(--frames>0) requestAnimationFrame(step);};
+        const step=()=>{
+          if(!page.dataset.hlPlayer) return;
+          playlist.placeBubble(state);
+          if(--frames>0) requestAnimationFrame(step);
+        };
         requestAnimationFrame(step);
       }
       lastTips=tips;
       const scene=snapshot['page:vinylPage'];
-      state.pageMotion.refresh(scene);
+      // 播放页开合时立即重算队列作用域，不等巡检。
+      if(scene?.pageState!==lastPageState) { lastPageState=scene?.pageState; if(state.views) refreshViews(state); }
+      state.pageMotion?.refresh(scene);
       const view=scene?.classicModeTab==='comment' || scene?.wheeling ? 'comment' : 'song';
       if(scene && page.dataset.hlScene!==view) page.dataset.hlScene=view;
-      state.railKeeper.refresh();
+      state.railKeeper?.refresh();
       state.volume.refresh(playing.playingVolume);
-      updateCoverPlayback(state,playing.playingState);
+      if(page.dataset.hlPlayer) state.artwork.updatePlayback(playing.playingState);
       const mode=playing.playingMode;
       if(last===mode) return;
       last=mode;
@@ -421,48 +376,6 @@ export function installPlayback(css, host = createHostAdapter()) {
     middle.prepend(shuffle);middle.append(repeat);
     middle.toggleAttribute('data-hl-modes',true);
     state.unsubscribe=store.subscribe(refresh);refresh();
-  }
-  // ============ 玻璃视图键 ============
-  // 队列键开关网易云播放列表侧栏，歌词键开关歌词栏。侧栏打开时队列键高亮。
-  let queueRequest,openingQueue=false,closingSheet,queueTimeout;
-  const queueSheet=()=>document.getElementById('page_pc_playlist');
-  const shownQueue=sheet=>Boolean(sheet && sheet!==closingSheet && !sheet.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
-  const queueOpen=()=>queueRequest?.open ?? shownQueue(queueSheet());
-  function closeQueue(sheet) {
-    for(let f=host.fiber(sheet);f;f=f.return) {
-      const props=f.memoizedProps;
-      if(typeof props?.onCancel==='function' && typeof props.onClose==='function') {props.onCancel();return true;}
-    }
-    return false;
-  }
-  function finishQueueRequest() {
-    clearTimeout(queueTimeout);
-    queueRequest=null;openingQueue=false;closingSheet=null;
-    document.body.removeAttribute('data-hl-queue-pending');
-  }
-  function syncQueueRequest() {
-    if(!queueRequest) return;
-    const sheet=queueSheet(),shown=shownQueue(sheet);
-    if(sheet) openingQueue=false;
-    else closingSheet=null;
-    // 侧栏挂载和退场均晚于点击。旧节点不能改写选中圆的目标。
-    if(queueRequest.open) {
-      if(shown) finishQueueRequest();
-      else if(!sheet && !openingQueue) {
-        openingQueue=true;
-        queueRequest.button?.click();
-      }
-    } else if(!sheet && !openingQueue) finishQueueRequest();
-    else if(shown && closeQueue(sheet)) closingSheet=sheet;
-  }
-  function requestQueue(state,open) {
-    const button=state.page?.querySelector('.page-footer [data-testid="tid_playbar_playlist_btn"]') ||
-      document.querySelector('[data-testid="tid_playbar_playlist_btn"]');
-    queueRequest={open,button};
-    if(open) document.body.setAttribute('data-hl-queue-pending','');
-    clearTimeout(queueTimeout);
-    // 原生按钮缺席或侧栏打开失败时，按真正显示的面板恢复按钮状态。
-    queueTimeout=setTimeout(()=>{finishQueueRequest();refreshAllViews();},1500);
   }
   function syncTranslation(state,snapshot) {
     const button=state.views?.translation;
@@ -485,25 +398,12 @@ export function installPlayback(css, host = createHostAdapter()) {
     }
   }
   function refreshViews(state) {
-    if(!state.views || !state.page) return;
-    syncQueueRequest();
-    selectView(state,queueOpen()?'queue':lyricsShown?'lyrics':'none');
+    if(!state.views || !state.page.dataset.hlPlayer) return;
+    playlist.sync();
+    selectView(state,playlist.isOpen()?'queue':lyricsShown?'lyrics':'none');
     syncTranslation(state,state.store?.getState());
     // 缩放期间不读几何。停稳后 refreshSizes 再走一遍。
-    if(!resizing) { placeQueueFrame(state); placeVolume(state); alignQueueAnchor(state); }
-  }
-  function placeQueueFrame(state) {
-    // 侧栏挂在 body 下。按右栏（标签与歌词）实际矩形写入几何，宽窄布局通用。
-    const column=state.page?.querySelector('[data-hl-layout] [class^="TrackDisplayContainer_"]');
-    const shown=state.page?.dataset.hlPlayer && column?.offsetWidth;
-    document.body.toggleAttribute('data-hl-queue-frame',Boolean(shown));
-    if(!shown) return;
-    const r=column.getBoundingClientRect(),inset=state.views.group.getBoundingClientRect();
-    const bottom=Math.min(r.bottom,inset.top-12);
-    for(const [key,value] of [['left',r.left],['top',r.top],['width',r.width],['height',bottom-r.top]]) {
-      const text=Math.round(value)+'px';
-      if(document.body.style.getPropertyValue('--hl-queue-'+key)!==text) document.body.style.setProperty('--hl-queue-'+key,text);
-    }
+    if(!resizing) { playlist.place(state); placeVolume(state); }
   }
   function placeVolume(state) {
     // 播放键中心到音量条中心，等于播放键中心到进度条中心。
@@ -517,40 +417,10 @@ export function installPlayback(css, host = createHostAdapter()) {
       if(footer.style.getPropertyValue('--hl-volume-'+key)!==text) footer.style.setProperty('--hl-volume-'+key,text);
     }
   }
-  function alignQueueAnchor(state) {
-    // 页脚与页面容器都带变换，fixed 的参照随之改变。按实测差值平移，不依赖参照系。
-    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > [data-testid="tid_playbar_playlist_btn"]');
-    const target=state.views?.queue;
-    if(!anchor || !target?.isConnected || !target.offsetWidth) return;
-    const [x,y]=[...(anchor.style.translate||'').split(' ').map(v=>parseFloat(v)||0),0,0];
-    const a=anchor.getBoundingClientRect(),t=target.getBoundingClientRect();
-    const dx=x+t.left-a.left,dy=y+t.top-a.top;
-    if(Math.abs(dx-x)>.5 || Math.abs(dy-y)>.5) anchor.style.translate=dx+'px '+dy+'px';
-  }
-  function placeQueueBubble(state) {
-    // 原生气泡按 topLeft 弹出，右侧溢出时错翻到下方。改为 topRight，箭头指向队列键。
-    const anchor=state.page?.querySelector('.page-footer .middle[data-hl-modes] > [data-testid="tid_playbar_playlist_btn"]');
-    const target=state.views?.queue;
-    if(!anchor || !target?.offsetWidth) return;
-    const a=anchor.getBoundingClientRect(),t=target.getBoundingClientRect();
-    for(const portal of document.querySelectorAll('[class*="TooltipWrapper_"]')) {
-      const bubble=portal.querySelector(':scope > [x-placement]');
-      const left=parseFloat(portal.style.left);
-      // 已校正的气泡左缘远离锚点。网易云重新定位时会回到锚点，此处再次校正。
-      if(!bubble || Math.abs(left-a.left)>4) continue;
-      // 弹出动画带缩放。offset 尺寸不受变换影响，尚未排版时下一帧再试。
-      const width=bubble.offsetWidth,height=bubble.offsetHeight;
-      if(!width) continue;
-      portal.style.left=(t.right-width)+'px';
-      portal.style.top=(t.top-height-18)+'px';
-      portal.style.transform='none';
-      bubble.setAttribute('x-placement','topRight');
-      bubble.style.transformOrigin='100% 100%';
-    }
-  }
   // ============ 顶部标签 ============
   function bindTabs(tabs,page) {
     const controller=new AbortController();
+    const original=new Map();
     let selected;
     function setLength(style,name,px) {
       const value=px+'px';
@@ -566,9 +436,19 @@ export function installPlayback(css, host = createHostAdapter()) {
       setLength(tabs.style,'--hl-tab-x',x);
       setLength(tabs.style,'--hl-tab-width',w);
     }
+    function restoreTab(tab,attributes) {
+      for(const [name,value] of attributes) {
+        if(value===null) tab.removeAttribute(name);
+        else tab.setAttribute(name,value);
+      }
+    }
     function syncSelection() {
+      for(const [tab,attributes] of original) if(!tabs.contains(tab)) {
+        restoreTab(tab,attributes);original.delete(tab);
+      }
       selected=tabs.querySelector('.tab.active');
       for(const tab of tabs.querySelectorAll('.tab')) {
+        if(!original.has(tab)) original.set(tab,['role','tabindex','aria-pressed'].map(name=>[name,tab.getAttribute(name)]));
         if(tab.tagName!=='BUTTON' && tab.tabIndex!==0) tab.tabIndex=0;
         if(tab.tagName!=='BUTTON' && tab.getAttribute('role')!=='button') tab.setAttribute('role','button');
         const pressed=String(tab===selected);
@@ -591,7 +471,12 @@ export function installPlayback(css, host = createHostAdapter()) {
     const size=new ResizeObserver(measure);
     size.observe(tabs);
     syncSelection();measure();
-    return {measure,dispose(){controller.abort();observer.disconnect();size.disconnect();}};
+    return {measure,dispose(){
+      controller.abort();observer.disconnect();size.disconnect();
+      for(const [tab,attributes] of original) restoreTab(tab,attributes);
+      for(const edge of ['left','right','top','bottom']) page.style.removeProperty('--hl-tabs-'+edge);
+      for(const name of ['--hl-tab-x','--hl-tab-width']) tabs.style.removeProperty(name);
+    }};
   }
 
   // ============ 靠近显示 ============
@@ -617,10 +502,11 @@ export function installPlayback(css, host = createHostAdapter()) {
       }
     }
     page.addEventListener('pointermove',event=>{if(!resizing && event.pointerType!=='touch') update(event.clientX,event.clientY);},options);
-    page.addEventListener('pointerleave',()=>{for(const element of [...rects.keys()]) hide(element);},options);
+    const clear=()=>{for(const element of [...rects.keys()]) hide(element);};
+    page.addEventListener('pointerleave',clear,options);
     const observer=new MutationObserver(forget);
     observer.observe(page,{attributes:true,attributeFilter:['data-hl-covered','data-hl-player','data-hl-view']});
-    return {measure:forget,dispose(){controller.abort();observer.disconnect();size.disconnect();for(const element of [...rects.keys()]) hide(element);}};
+    return {measure:forget,clear,dispose(){controller.abort();observer.disconnect();size.disconnect();clear();}};
   }
 
   // ============ 系统菜单 ============
@@ -645,7 +531,6 @@ export function installPlayback(css, host = createHostAdapter()) {
     if(fallback) menu.details.open=true;
     else menu.elements[index]?.click();
   };
-  function refreshAllViews() { for(const item of mounts.values()) refreshViews(item); }
   function mountViews(layout,state) {
     if(!state.views) {
       const group=document.createElement('div');
@@ -669,12 +554,12 @@ export function installPlayback(css, host = createHostAdapter()) {
       lyrics.className='hl-view-lyrics';queue.className='hl-view-queue';
       // 侧栏在 mousedown 时响应外部点击并关闭。按下前记录状态，避免关闭后又被 click 重开。
       let wasOpen=false;
-      const press=()=>{wasOpen=queueOpen();};
+      const press=()=>{wasOpen=playlist.isOpen();};
       pair.addEventListener('pointerdown',press,true);
-      const hadQueue=event=>event.detail ? wasOpen : queueOpen();
+      const hadQueue=event=>event.detail ? wasOpen : playlist.isOpen();
       pair.onmousedown=event=>event.stopPropagation();
       queue.onclick=event=>{
-        requestQueue(state,!hadQueue(event));
+        playlist.request(state,!hadQueue(event));
         refreshViews(state);
       };
       // 两键互斥，逻辑同 Apple Music：队列打开时按歌词键直接切到歌词；否则歌词键开关歌词栏。
@@ -686,7 +571,7 @@ export function installPlayback(css, host = createHostAdapter()) {
           lyricsShown=next;
           try { localStorage.setItem('hl-lyrics',lyricsShown?'on':'off'); } catch {}
         }
-        if(closing) requestQueue(state,false);
+        if(closing) playlist.request(state,false);
         refreshViews(state);
       };
       single.append(translation);pair.append(lyrics,queue);
@@ -715,9 +600,10 @@ export function installPlayback(css, host = createHostAdapter()) {
       select.onchange = () => {
         preferred = select.value;
         try { localStorage.setItem('hl-playback-layout',preferred); } catch {}
-        for (const [element, item] of mounts) {sync(element,item.select);item.railKeeper?.refresh();}
+        if(preferred==='original') playlist.reset();
+        for (const element of mounts.keys()) if(element.isConnected) mount(element);
       };
-      state = {art,select,page};
+      state = {art,select,page,artwork:createArtwork(art,layout,page,host)};
       // 标签只在歌词视图且歌曲页完全展开时参与。右上角模式键由网易云重建时按需重新查找。
       let modeEntry;
       state.reveal=bindReveal(page,()=>{
@@ -728,25 +614,25 @@ export function installPlayback(css, host = createHostAdapter()) {
       });
       mounts.set(layout,state);
     }
-    if(state.tabs!==tabs) {
-      state.tabTracker?.dispose();
-      state.tabs=tabs;state.tabTracker=tabs ? bindTabs(tabs,page) : null;
-    }
     if (state.art.parentNode !== layout) layout.insertBefore(state.art,layout.querySelector(':scope > .display'));
     if (tabs && state.select.parentNode !== tabs.parentNode) tabs.after(state.select);
     sync(layout,state.select);
+    if(state.tabs!==tabs || tabs && !state.tabTracker && page.dataset.hlPlayer) {
+      state.tabTracker?.dispose();
+      state.tabs=tabs;state.tabTracker=tabs && page.dataset.hlPlayer ? bindTabs(tabs,page) : null;
+    }
     mountControls(layout,state);
     mountViews(layout,state);
   }
   function unmount(layout,item) {
     item.unsubscribe?.();
+    playlist.restoreAnchor(item);
     item.tabTracker?.dispose();
     item.reveal?.dispose();
     item.pageMotion?.dispose();
     item.railKeeper?.dispose();
     item.likeObserver?.disconnect();
-    clearTimeout(item.swap);
-    item.turn?.cancel();
+    item.artwork.clear();
     for(const node of [item.art,item.select,item.actions,item.volume?.group,item.views?.group]) node?.remove();
     item.modeButtons?.forEach(button=>button.remove());
     for(const name of ['data-hl-player','data-hl-scene','data-hl-view']) item.page.removeAttribute(name);
@@ -759,9 +645,12 @@ export function installPlayback(css, host = createHostAdapter()) {
   }
   let scheduled = false;
   const observer = new MutationObserver(records => {
-    if (scheduled || !records.some(r => r.type === 'attributes' ? (r.target.closest('.vinyl') || r.target.matches('.page-footer #page_pc_mini_bar')) :
+    playlist.observe(records,preferred==='original');
+    if (scheduled || !records.some(r => r.type === 'attributes' ? (r.target.matches(host.cover) || r.target.matches('.page-footer #page_pc_mini_bar')) :
       [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1 &&
-        (n.matches(layoutSelector + ',.tab-group,.vinyl,.vinyl img,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist') || n.querySelector(layoutSelector + ',.tab-group,.page-footer,.middle,#page_pc_playlist'))))) return;
+        (n.matches(layoutSelector + ',.tab-group,.page-footer,.middle,[class^="TrackTitleContainer_"],#page_pc_playlist,'+playlist.button) ||
+         n.querySelector(layoutSelector + ',.tab-group,.page-footer,.middle,#page_pc_playlist') ||
+         (r.target.closest?.(layoutSelector) && (n.matches('img') || n.querySelector('img'))))))) return;
     scheduled = true;
     requestAnimationFrame(() => { scheduled = false; scan(); });
   });
@@ -776,10 +665,13 @@ export function installPlayback(css, host = createHostAdapter()) {
     clearTimeout(resizeTimer);
     resizeTimer=setTimeout(()=>{resizing=false;refreshSizes();},host.resizeDelay);
   },true);
-  document.addEventListener('load', e => {
-    const layout = e.target.closest?.('.vinyl')?.closest(layoutSelector);
-    if (layout && mounts.has(layout)) sync(layout,mounts.get(layout).select);
-  },true);
+  function coverChanged(event) {
+    if (!event.target.matches?.(host.cover)) return;
+    const layout=event.target.closest(layoutSelector),state=mounts.get(layout);
+    if(state && preferred!=='original') state.artwork.sync();
+  }
+  document.addEventListener('load',coverChanged,true);
+  document.addEventListener('error',coverChanged,true);
   // 页脚可晚于播放详情挂载，也可在原节点内被 React 重建。
   setInterval(()=>{
     for(const [layout,state] of mounts) {

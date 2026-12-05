@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  [INPUT]: 播放页、歌词渲染器及播放页样式。
-  [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。
+  [INPUT]: 播放页、封面工厂、歌词渲染器及播放页样式。
+  [OUTPUT]: 检查窄窗和中等宽度纵向窗口的控件边界与点击命中。原版保留宿主队列位移、标签属性与键盘行为。验证定制队列接管焦点与极矮视口的队列高度。
   [POS]: 在四种独立视口内渲染歌曲页并往返原版布局。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -10,10 +10,8 @@
 <title>窄窗歌词布局回归</title>
 <pre id="result">正在测量窄窗控件…</pre>
 <script type="module">
-import { createHostAdapter } from '../src/host.mjs';
-import { installPlayback } from '../src/playback.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
-import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { hostSource, playbackCall, lyricMotionCall } from '../src/page-modules.mjs';
 
 async function verify(width, height) {
   const frame = document.createElement('iframe');
@@ -36,7 +34,9 @@ async function verify(width, height) {
       .page-header .close {position:absolute;top:3px;left:72px;width:24px;height:24px}
       .display {display:flex;flex-direction:column;align-items:flex-start;z-index:1}
       .TrackDisplayContainer_test {flex:1;width:100%}
+      .page-footer {position:absolute;left:0;right:0;bottom:10px}
       .vinyl-page-bar-wrapper {display:flex}
+      main:not([data-hl-player]) .vinyl-page-bar-wrapper {padding-top:12px}
       .slider-vinyl {position:relative;width:100%}
       .slider-vinyl .hotzone-overlay {position:absolute;inset:-10px 0;z-index:1}
     </style><main class="VinylPageContainer_test">
@@ -63,9 +63,19 @@ async function verify(width, height) {
     const state = {playing:{playingState:1, playingMode:'playOrder', playingVolume:.4}, setting:{lyricMode:'none'}, 'async:lyric':{tlyricLines:['译文']}};
     const store = {getState:()=>state,subscribe:()=>()=>{},dispatch(){}};
     query('.middle').__reactFiberTest = list.__reactFiberTest = {memoizedProps:{store}};
+    const anchor=query('[data-testid="tid_playbar_playlist_btn"]'), tab=query('.tab');
+    anchor.style.setProperty('translate','3px 4px','important');
+    anchor.tabIndex=2;
+    const nativeRect=anchor.getBoundingClientRect();
+    tab.setAttribute('role','tab');
+    tab.tabIndex=-1;
+    tab.setAttribute('aria-pressed','mixed');
+    let nativeKeys=0,nativeClicks=0;
+    tab.onkeydown=event=>{if(!event.defaultPrevented) nativeKeys++;};
+    tab.onclick=()=>nativeClicks++;
     const location = {protocol:'orpheus:'};
-    win.Function('location','localStorage','rules','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(rules)')(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
-    win.Function('location','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')()')(location);
+    win.Function('location','localStorage','rules','const host='+hostSource+';'+playbackCall('rules'))(location,{getItem:()=>null,setItem(){}},playbackStyle({miniIcon:'',transport:'',speakers:''}));
+    win.Function('location','const host='+hostSource+';'+lyricMotionCall('undefined'))(location);
     await paint(); await paint();
     const rect = s => query(s).getBoundingClientRect();
     const inside = r => r.width>0 && r.height>0 && r.left>=-.5 && r.right<=width+.5 && r.top>=-.5 && r.bottom<=height+.5;
@@ -83,16 +93,62 @@ async function verify(width, height) {
       const elements=[...doc.querySelectorAll(selector)];
       check(elements.length && elements.every(hit),selector+' 点击被遮挡');
     }
+    anchor.focus();
+    check(doc.activeElement!==anchor,'P56 定制模式下隐藏的原生队列按钮仍可聚焦');
+    query('.hl-view-queue').focus();
+    check(doc.activeElement===query('.hl-view-queue'),'P56 定制队列按钮不可聚焦');
+    query('.hl-view-queue').blur();
     query('.hl-actions summary').click();
     const original = [...doc.querySelectorAll('.hl-actions button')].find(b=>b.textContent==='网易云原版');
     check(inside(rect('.hl-actions section')) && hit(original),'更多菜单或网易云原版键被遮挡');
+    check(anchor.style.translate!=='3px 4px' && doc.body.hasAttribute('data-hl-queue-frame'),'P01 定制队列未接管');
+    query('.hl-view-queue').click();
+    check(query('[data-hl-player]').dataset.hlView==='queue','M1 队列请求未立即选中队列视图');
     original.click();
+    check(anchor.style.translate==='3px 4px' && anchor.style.getPropertyPriority('translate')==='important' &&
+      Math.abs(nativeRect.x-anchor.getBoundingClientRect().x)<.5 && Math.abs(nativeRect.y-anchor.getBoundingClientRect().y)<.5,
+      'P01 原生队列锚点未原位复位 '+JSON.stringify([anchor.style.translate,anchor.style.getPropertyPriority('translate'),nativeRect.x,nativeRect.y,anchor.getBoundingClientRect().x,anchor.getBoundingClientRect().y]));
+    check(!doc.body.hasAttribute('data-hl-queue-frame') && !doc.body.style.getPropertyValue('--hl-queue-width'),'M1 原版残留队列框');
+    check(tab.getAttribute('role')==='tab' && tab.tabIndex===-1 && tab.getAttribute('aria-pressed')==='mixed','原生标签属性未复位');
+    tab.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    check(nativeKeys===1 && nativeClicks===0,'定制键盘导航拦截原生标签');
     for (let i=0;i<10 && query('.hl-stage');i++) await paint();
+    check(hit(anchor),'P01 原版队列按钮不可点');
+    anchor.focus();
+    check(doc.activeElement===anchor && anchor.tabIndex===2,'P56 原版队列按钮未恢复原焦点顺序');
     const select = query('.hl-layout-select');
     check(!query('[data-hl-layout]') && hit(select),'原版内无法选择布局');
     select.value='auto';
     select.onchange();
     check(query('[data-hl-layout="portrait"]'),'从原版切回纵向布局失败');
+    check(tab.getAttribute('role')==='button' && tab.tabIndex===0,'切回定制后标签未接管');
+    const replacement=anchor.cloneNode();
+    replacement.style.removeProperty('translate');
+    anchor.replaceWith(replacement);
+    const deadline=win.performance.now()+700;
+    while(!replacement.style.translate && win.performance.now()<deadline) await paint();
+    check(anchor.style.translate==='3px 4px' && replacement.style.translate,'页脚换锚点时旧按钮未归位或新按钮未接管');
+    select.value='original';
+    select.onchange();
+    check(replacement.style.translate==='' && hit(replacement),'无内联位移的原生按钮未归位');
+
+    if(width===360) {
+      frame.height=96;
+      select.value='wide';
+      select.onchange();
+      doc.body.classList.add('vinyl-mode');
+      const sheet=doc.createElement('div');
+      sheet.className='SideSheetWrapper_short';
+      sheet.innerHTML='<div class="cmd-sidesheet-inner" style="position:fixed;overflow:hidden"><div id="page_pc_playlist" style="height:180px"></div></div>';
+      doc.body.append(sheet);
+      // 等待 110 毫秒缩放停稳，再检查真实位置和 CSS 计算结果。
+      const layoutDeadline=win.performance.now()+800;
+      const heightValue=()=>parseFloat(doc.body.style.getPropertyValue('--hl-queue-height'));
+      while(win.performance.now()<layoutDeadline && !(win.innerHeight===96 && heightValue()<=0)) await paint();
+      check(rect('.hl-view-controls').top-12<rect('.TrackDisplayContainer_test').top,'M7 未构造队列底部高于顶部的几何');
+      const panelHeight=sheet.firstChild.getBoundingClientRect().height;
+      check(heightValue()===0 && panelHeight===0,'M7 极矮视口的队列高度为 '+heightValue()+'，面板实际高度 '+panelHeight);
+    }
   } finally { frame.remove(); }
 }
 

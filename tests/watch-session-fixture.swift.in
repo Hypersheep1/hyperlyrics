@@ -1,0 +1,267 @@
+// [INPUT]: watch-session.test.py 提取 Watcher；本夹具替换工作区、子进程、更新器与时钟。
+// [OUTPUT]: 为各会话场景输出子进程派发顺序。
+// [POS]: 监听器会话和更新调度的隔离场景。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+enum Sim {
+    static let base = Date(timeIntervalSince1970: 0)
+    static var time = 0
+    static var now: Date { base.addingTimeInterval(Double(time)) }
+    static var auto = true
+    static var events: [Int: [() -> Void]] = [:]
+    static var launches: [String] = []
+    static var processes: [SimProcess] = []
+    static var updateFlags: [Bool] = []
+    static var main: [() -> Void] = []
+    static func enqueue(_ cb: @escaping () -> Void) { main.append(cb) }
+    static func drain() { while !main.isEmpty { main.removeFirst()() } }
+    static var held: (() -> Void)?
+    static var holdBackground = false
+    static func background(_ cb: @escaping () -> Void) { if holdBackground { held = cb } else { cb() } }
+    static var signalHandlers: [Int32: () -> Void] = [:]
+    static var ignored: Set<Int32> = []
+    static func ignore(_ signum: Int32, _ handler: sig_t?) { ignored.insert(signum) }
+    static func makeSignalSource(signal: Int32, queue: DispatchQueue) -> SimSignal {
+        SimSignal(signum: signal)
+    }
+    static func after(_ s: Int, _ cb: @escaping () -> Void) { events[time+s,default:[]].append(cb) }
+    static func timer(withTimeInterval sec:Double, repeats:Bool, block:@escaping (Timer)->Void)->Timer {
+        let token=Timer(timeInterval:sec,repeats:false){_ in}
+        let delay = Int(sec.rounded(.up))
+        func fire() {
+            guard token.isValid else { return }
+            block(token)
+            if repeats { after(delay, fire) }
+        }
+        after(delay, fire)
+        return token
+    }
+    static func wake(at end: Int) {
+        time = end
+        let due = events.keys.filter { $0 <= end }.sorted()
+        for key in due {
+            for run in events.removeValue(forKey: key)! { run() }
+            drain()
+        }
+    }
+    static func advance(_ end:Int) {
+        while let n=events.keys.min(), n<=end {
+            time=n
+            let work=events.removeValue(forKey:n)!
+            for run in work { run() }
+            drain()
+        }
+        time=end
+    }
+}
+struct SimSignal {
+    let signum: Int32
+    func setEventHandler(_ handler: @escaping () -> Void) { Sim.signalHandlers[signum] = handler }
+    func resume() {}
+}
+enum SimClock {
+    struct Instant: Comparable {
+        let time: Duration
+        static func < (left: Instant, right: Instant) -> Bool { left.time < right.time }
+        func advanced(by duration: Duration) -> Instant { Instant(time: time + duration) }
+        func duration(to other: Instant) -> Duration { other.time - time }
+    }
+    static var now: Instant { Instant(time: .seconds(Sim.time)) }
+}
+enum OfficialPlayer {
+    static let bundleID = "com.netease.163music"
+    static func find() -> URL? { URL(fileURLWithPath: "/Applications/NetEaseMusic.app") }
+}
+enum NodeRuntime {
+    static var validPreferred = true
+    static func usable(_ path: String) -> Bool { validPreferred }
+    static func find(preferred: String, support: URL) -> String? { validPreferred ? preferred : "/fixture/new-node" }
+}
+final class NSRunningApplication {
+    var isTerminated=false
+    let processIdentifier:pid_t
+    var bundleIdentifier:String?="com.netease.163music"
+    var bundleURL:URL?=URL(fileURLWithPath:"/Applications/NetEaseMusic.app")
+    var launchDate:Date?=Sim.now
+    static var apps:[NSRunningApplication]=[]
+    init(_ pid:pid_t){ processIdentifier=pid }
+    static func runningApplications(withBundleIdentifier id:String)->[NSRunningApplication] {apps.filter{$0.bundleIdentifier==id}}
+}
+final class NSWorkspace {
+    static let shared=NSWorkspace()
+    static let didLaunchApplicationNotification=Notification.Name("didLaunch")
+    static let didTerminateApplicationNotification=Notification.Name("didTerminate")
+    static let applicationUserInfoKey="application"
+    let notificationCenter=NotificationCenter()
+}
+final class SimProcess {
+    var executableURL:URL?, arguments:[String]?, standardOutput:Pipe?
+    var terminationHandler:((SimProcess)->Void)?
+    var isRunning=false
+    var terminationStatus:Int32=0
+    var writer:FileHandle?
+    func run() throws {
+        let args=arguments ?? []
+        Sim.updateFlags.append(args.contains("--update-check"))
+        Sim.launches.append(args[2]+(args.contains("--existing") ? " existing":""))
+        writer=FileHandle(fileDescriptor:dup(standardOutput!.fileHandleForWriting.fileDescriptor),closeOnDealloc:true)
+        Sim.processes.append(self)
+        isRunning=true
+    }
+    func finish(_ output:String,_ code:Int32) {
+        writer?.write(Data(output.utf8));try? writer?.close();isRunning=false;terminationStatus=code
+        terminationHandler?(self)
+    }
+    func terminate(){finish("",0)}
+}
+final class Updater {
+    var checks:[Int]=[], applies=0, applyCalls=0, fails=false, ready=false
+    func prepare(automatic:Bool) {}
+    func check() throws {checks.append(Sim.time);if fails {throw NSError(domain:"fixture",code:1)}}
+    func fail(_ e:Error){}
+    func apply() throws -> String? {applyCalls+=1;if ready {applies+=1;ready=false};return nil}
+}
+let mode=CommandLine.arguments[1],u=Updater(),a=NSRunningApplication(123),b=NSRunningApplication(456)
+private let watcher=Watcher(node:URL(fileURLWithPath:"/usr/bin/true"),script:"/fixture/apply-fonts.mjs",updater:mode == "no-updater-signal" ? nil : u)
+func emit(_ a:NSRunningApplication){
+    NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.didLaunchApplicationNotification,object:nil,userInfo:[NSWorkspace.applicationUserInfoKey:a])
+}
+func emitExit(_ app: NSRunningApplication) {
+    app.isTerminated = true
+    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didTerminateApplicationNotification,
+        object: nil, userInfo: [NSWorkspace.applicationUserInfoKey: app])
+}
+var outcome=""
+switch mode {
+case "no-updater-signal", "updater-signal":
+    Sim.auto = false
+    watcher.start()
+    NSRunningApplication.apps = [a]
+    emit(a)
+    if mode == "updater-signal" {
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.drain()
+        precondition(u.checks == [0])
+    }
+    outcome = (Sim.ignored.contains(SIGUSR1) ? "ignored" : "default") + "," +
+        (Sim.updateFlags == [true] ? "enabled" : "readonly")
+case "runtime-replaced":
+    watcher.start()
+    NSRunningApplication.apps = [a]
+    emit(a)
+    Sim.processes[0].finish("", 0)
+    Sim.drain()
+    NodeRuntime.validPreferred = false
+    NSRunningApplication.apps = [b]
+    emit(b)
+    outcome = Sim.processes.last!.executableURL!.path
+case "same-pid", "reopened", "reopened-reused", "failed-same", "success-same":
+    watcher.start()
+    NSRunningApplication.apps=[a];emit(a)
+    Sim.advance(3)
+    let next = NSRunningApplication(mode == "same-pid" ? 123 : 456)
+    if mode == "reopened-reused" { next.launchDate = Sim.now.addingTimeInterval(1) }
+    if mode != "failed-same" && mode != "success-same" {
+        NSRunningApplication.apps=[next];emit(next)
+    }
+    let output = mode.hasPrefix("reopened") ? "WATCHED_PID 456\nATTACHED_PID 456 3\n" :
+        mode == "failed-same" ? "" : "WATCHED_PID 123\nATTACHED_PID 123\n"
+    Sim.processes[0].finish(output, mode == "failed-same" ? 1 : 0)
+    emit(NSRunningApplication.apps[0])
+    Sim.drain()
+    outcome=Sim.launches.joined(separator:",")
+case "cold","snapshot","impostor","other-path","terminated","old-repeat","switch","busy","early-fail","late":
+    if mode=="snapshot"{ NSRunningApplication.apps=[a] }
+    watcher.start()
+    if mode=="impostor"{a.bundleIdentifier="fixture.other"}
+    if mode=="other-path"{a.bundleURL=URL(fileURLWithPath:"/other/NetEaseMusic.app")}
+    if mode=="terminated"{a.isTerminated=true}
+    NSRunningApplication.apps=[a];emit(a)
+    if mode=="old-repeat"{emit(a)}
+    if mode=="busy"{NSRunningApplication.apps=[b];emit(b)}
+    if mode=="switch" || mode=="early-fail"{
+        NSRunningApplication.apps=[b];emit(b)
+        Sim.processes[0].finish(mode=="switch" ? "WATCHED_PID 123\nATTACHED_PID 123\n":"",mode=="switch" ? 0:1)
+    }
+    if mode=="late"{Sim.processes[0].finish("WATCHED_PID 123\n",1);emit(a)}
+    Sim.drain()
+    outcome=Sim.launches.joined(separator:",")
+case "manual-off","first","six-hours","retry":
+    Sim.auto=mode != "manual-off";u.fails=mode=="retry";watcher.start()
+    Sim.advance(["manual-off":1800,"first":20,"six-hours":21620,"retry":1820][mode]!)
+    outcome=u.checks.map(String.init).joined(separator:",")
+case "manual-replaces-deadline", "manual-off-then-enable", "no-overlap", "catch-up-once":
+    Sim.auto = mode != "manual-off-then-enable"
+    Sim.holdBackground = mode == "no-overlap"
+    watcher.start()
+    Sim.advance(20)
+    switch mode {
+    case "manual-replaces-deadline":
+        Sim.advance(100)
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.drain()
+        Sim.advance(21700)
+    case "manual-off-then-enable":
+        Sim.advance(30)
+        u.fails = true
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.drain()
+        Sim.auto = true
+        Sim.advance(1830)
+    case "no-overlap":
+        Sim.advance(25)
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.signalHandlers[SIGUSR1]?()
+        Sim.advance(60)
+        Sim.holdBackground = false
+        Sim.held?()
+        Sim.drain()
+        Sim.advance(21620)
+    default:
+        Sim.wake(at: 50000)
+        Sim.advance(50001)
+    }
+    outcome = u.checks.map(String.init).joined(separator: ",")
+case "no-worker-exit","worker-exit","busy-apply","timer-fallback","ready-on-boot":
+    Sim.auto=mode=="busy-apply";u.ready=true
+    if mode != "ready-on-boot"{NSRunningApplication.apps=[a]}
+    watcher.start()
+    if mode=="no-worker-exit" || mode=="timer-fallback" {
+        Sim.processes[0].finish("",0)
+        Sim.drain()
+    }
+    if mode != "busy-apply" && mode != "ready-on-boot" {
+        NSRunningApplication.apps=[]
+        if mode != "timer-fallback" { emitExit(a) }
+    }
+    if mode=="worker-exit"{Sim.processes[0].finish("WATCHED_PID 123\n",0)}
+    if mode=="busy-apply"{Sim.advance(20)}
+    if mode=="timer-fallback"{Sim.advance(1800)}
+    Sim.drain()
+    outcome=String(u.applies)
+case "reopened-before-apply", "unrelated-exit", "duplicate-exit", "still-has-worker":
+    Sim.auto = false
+    NSRunningApplication.apps = [a]
+    watcher.start()
+    Sim.drain()
+    u.ready = true
+    if mode != "still-has-worker" { Sim.processes[0].finish("", 0); Sim.drain() }
+    NSRunningApplication.apps = []
+    if mode == "unrelated-exit" { a.bundleIdentifier = "fixture.other" }
+    emitExit(a)
+    if mode == "duplicate-exit" { emitExit(a) }
+    if mode == "reopened-before-apply" {
+        NSRunningApplication.apps = [b]
+        emit(b)
+    }
+    Sim.drain()
+    outcome = String(mode == "duplicate-exit" || mode == "unrelated-exit" ? u.applyCalls : u.applies)
+    if mode == "reopened-before-apply" || mode == "still-has-worker" {
+        NSRunningApplication.apps = []
+        if mode == "reopened-before-apply" { emitExit(b) }
+        Sim.processes.last!.finish("", 0)
+        Sim.drain()
+        outcome += "," + String(u.applies)
+    }
+default:fatalError(mode)
+}
+print("RESULT="+outcome)

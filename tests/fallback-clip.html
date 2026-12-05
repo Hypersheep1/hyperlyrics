@@ -1,0 +1,39 @@
+<!doctype html>
+<!--
+  [INPUT]: lyric-motion.mjs 注入的逐词后备样式与合成唱词。
+  [OUTPUT]: 向 run-browser.mjs 提供固定像素采样区。要求渐变只覆盖字形。
+  [POS]: 单独渲染生产填色规则。黑色空白和高亮字形共同检出白色矩形。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>逐词后备裁剪像素回归</title>
+<style>
+  body { margin: 0; background: black; }
+  .hl-word { display: block; width: 100px; height: 60px; font: bold 42px/60px monospace; }
+</style>
+<main data-hl-layout><div class="hl-words"><span class="hl-word" data-fill="partial" style="--lit:95%">H</span></div></main>
+<pre id="result">等待生产样式</pre>
+<script type="module">
+import { createHostAdapter } from '../src/host.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
+const result = document.querySelector('#result');
+const install = Function('location', 'host', lyricMotionCall('null'));
+install({ protocol: 'orpheus:' }, createHostAdapter());
+await document.fonts.ready;
+const word = document.querySelector('.hl-word');
+const { x, y, width, height } = word.getBoundingClientRect();
+const style = getComputedStyle(word);
+const clip = style.webkitBackgroundClip;
+if (!document.querySelector('#hl-motion-style') || style.backgroundImage === 'none') {
+  result.dataset.status = 'failed';
+  result.textContent = '生产逐词渐变未挂载';
+} else {
+  window.__hlPixelProbe = {
+    x, y, width, height, minBright: 80,
+    points: [[1, 1, 'dark'], [60, 30, 'dark'], [1, 58, 'dark']],
+  };
+  result.dataset.status = 'passed';
+  result.textContent = '后备渐变已挂载。计算裁剪值 ' + clip;
+}
+</script>

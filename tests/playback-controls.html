@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  [INPUT]: 播放页渲染器、播放页样式和网易云播放设置接口。
-  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。
+  [INPUT]: 播放页渲染器、封面工厂、播放页样式和网易云播放设置接口。
+  [OUTPUT]: 验证进度与歌词定位、翻译与侧栏切换。核对宿主接受或静默拒绝音量后的显示，以及随机与循环键单独移除后的恢复。慢挂载时核对最后一次关闭意图与其他侧栏的原宽度。核对队列上缘与宿主标题栏限制拖窗孔。缺失或失败时清除控件封面，忽略迟到的旧高清请求。验证临时与持续失败下的有限高清重试。系统菜单断线后可再次打开。顶部标签和右上角模式键只在指针靠近时显示。验证同页换父层时页脚重新跟随且保留进度时钟。空图集保留原生图标和自定义键的可见标记。
             「更多」菜单末尾的版本行随更新状态改变标题和可点状态，点按请求立即检查。
   [POS]: 浏览器加载生产控件。测试页面只提供播放器状态与侧栏。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -19,12 +19,9 @@
   <div class="page-footer"><div><div class="slider-vinyl" style="position:relative;width:300px;--track-precent:20%"><div class="track"></div><input type="range" min="0" max="100" step="0.1" value="20"></div></div><div class="middle"><button data-testid="tid_playbar_playlist_btn">播放列表</button></div></div>
 </main>
 <script type="module">
-import { createHostAdapter } from '../src/host.mjs';
-import { installPlayback } from '../src/playback.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
-import { installLyricMotion } from '../src/lyric-motion.mjs';
-import { createWordEmphasis } from '../src/word-emphasis.mjs';
 import { installUpdateNotice } from '../src/update-notice.mjs';
+import { hostSource, playbackCall, lyricMotionCall } from '../src/page-modules.mjs';
 
 const query = selector => document.querySelector(selector);
 const paint = () => new Promise(requestAnimationFrame);
@@ -36,17 +33,35 @@ const snapshot = {
 };
 let refresh;
 const actions = [];
+const volumes = [];
+const modes = [];
+let acceptVolume = false;
 query('.middle').__reactFiberTest = {memoizedProps:{store:{
   getState: () => snapshot,
   subscribe(callback) { refresh = callback; return () => {}; },
   dispatch(action) {
+    if(action.type==='playing/switchPlayingMode') {
+      modes.push(action.payload.playingMode);
+      snapshot.playing.playingMode=action.payload.playingMode;
+      refresh();
+      return;
+    }
+    if(action.type==='playing/setVolume') {
+      volumes.push(action.payload.volume);
+      if(acceptVolume) {
+        snapshot.playing.playingVolume=action.payload.volume;
+        refresh();
+      }
+      return;
+    }
     check(action.type === 'setting/changeLyricMode' && action.payload.type === 'translate', '译文按钮发出了错误的指令');
     actions.push(action.payload.checked);
     snapshot.setting.lyricMode = action.payload.checked ? 'translate' : 'none';
     refresh();
   }
 }}};
-const mountDelay = 110, unmountDelay = 220;
+let mountDelay = 110;
+const unmountDelay = 220;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let opens = 0, closes = 0;
 query('[data-testid="tid_playbar_playlist_btn"]').onclick = () => {
@@ -123,7 +138,7 @@ async function verify() {
     for (const item of tabs) item.classList.toggle('active', item === tab);
   };
   const css = playbackStyle({miniIcon:'', transport:'', speakers:''});
-  const install = Function('location','localStorage','css','const createHostAdapter='+createHostAdapter+';(' + installPlayback.toString() + ')(css)');
+  const install = Function('location','localStorage','css','const host='+hostSource+';'+playbackCall());
   const mount = rules => install({protocol:'orpheus:'}, {getItem:() => null, setItem() {}}, rules);
   const legacy = document.createElement('style');
   legacy.id = 'hl-playback-style';
@@ -138,6 +153,119 @@ async function verify() {
   check(query('#hl-playback-style').textContent === updated, '相同控件结构未能更新样式');
   await paint();
   await paint();
+
+  const slider=query('.hl-volume input'),maximum=query('.hl-volume button[title="最大音量"]');
+  const shownVolume=()=>slider.getAttribute('aria-valuetext');
+  maximum.click();
+  check(shownVolume()==='100%','P63 音量控件未乐观显示');
+  slider.dispatchEvent(new PointerEvent('pointerup'));
+  await paint();await paint();
+  check(slider.valueAsNumber===30 && shownVolume()==='30%','P63 宿主拒绝后音量未回落：'+shownVolume());
+  maximum.click();
+  const volumeDeadline=performance.now()+1500;
+  while(shownVolume()!=='30%' && performance.now()<volumeDeadline) await paint();
+  check(shownVolume()==='30%','P63 宿主静默拒绝后巡检未重新同步');
+  acceptVolume=true;
+  maximum.click();
+  refresh();
+  check(shownVolume()==='100%' && volumes.join(',')==='1,1,1','P64 宿主接受音量后控件错误或重复派发');
+
+  for(const selector of ['.hl-mode:not(.hl-repeat)','.hl-repeat']) {
+    const before=query(selector);
+    before.remove();
+    const deadline=performance.now()+1700;
+    while(!query(selector) && performance.now()<deadline) await paint();
+    check(query(selector) && document.querySelectorAll('.hl-mode').length===2,'P49/P50 页脚未恢复单独移除的 '+selector);
+    query(selector).click();
+  }
+  check(modes.join(',')==='playRandom,playCycle','P49/P50 恢复后的随机和循环没有响应');
+
+  const cover=document.createElement('div'),image=new Image();
+  cover.dataset.testid='tid_vinylcover_cover';
+  cover.className='vinyl';
+  const clean='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+  const artwork=query('.hl-artwork');
+  const shown=()=>artwork.style.getPropertyValue('--hl-art-image');
+  async function settleCover() {await paint();await paint();}
+  image.src=clean;
+  await image.decode();
+  cover.append(image);
+  artwork.before(cover);
+  await settleCover();
+  check(shown().includes(clean),'P53 定制封面未显示初始图');
+  image.remove();
+  await settleCover();
+  const missingCleared=!shown();
+  image.dispatchEvent(new Event('load'));
+  await settleCover();
+  const staleIgnored=!shown();
+  cover.append(image);
+  await settleCover();
+  check(shown().includes(clean),'P53 已加载的封面重新挂载后未恢复');
+  image.src='data:image/png;base64,invalid';
+  try {await image.decode();} catch {}
+  await settleCover();
+  const failedCleared=!shown();
+  image.src=clean;
+  await image.decode();
+  await settleCover();
+  check(shown().includes(clean),'P53 坏图之后未恢复控件封面');
+  image.removeAttribute('src');
+  await settleCover();
+  check(missingCleared && staleIgnored && failedCleared && !shown(),
+    'P53 缺图清除='+missingCleared+' 忽略迟到旧图='+staleIgnored+' 坏图清除='+failedCleared+' 空源清除='+!shown());
+  const thumbnail=clean+'#?thumbnail=1y1';
+  image.src=thumbnail;
+  await image.decode();
+  const NativeImage=window.Image;
+  let finishDecode;
+  try {
+    window.Image=class {
+      naturalWidth=1024;
+      decode() {return new Promise(resolve=>{finishDecode=resolve;});}
+    };
+    const replacement=image.cloneNode();
+    await replacement.decode();
+    image.replaceWith(replacement);
+    await settleCover();
+    check(finishDecode && shown().includes(thumbnail),'P53 未启动延迟的高清封面请求');
+    replacement.remove();
+    finishDecode();
+    await settleCover();
+    check(!shown(),'P53 迟到的旧高清请求重新写入控件');
+  } finally {window.Image=NativeImage;}
+  const requests=new Map();
+  const coverUrl=label=>clean+'#'+label+'?thumbnail=1y1';
+  async function setCover(label) {
+    image.src=coverUrl(label);
+    await image.decode();
+    if(!image.isConnected) cover.append(image);
+    await settleCover();
+  }
+  const count=label=>requests.get(label)??0;
+  try {
+    window.Image=class {
+      naturalWidth=1024;
+      decode() {
+        const label=this.src.split('#')[1].split('?')[0];
+        requests.set(label,count(label)+1);
+        return label==='temporary' && count(label)===2 ? Promise.resolve() : Promise.reject(Error('模拟高清图失败'));
+      }
+    };
+    await setCover('temporary');
+    check(count('temporary')===1 && shown().includes(coverUrl('temporary')),'P05 首次失败没有保留宿主缩略图');
+    const deadline=performance.now()+1600;
+    while(count('temporary')<2 && performance.now()<deadline) await paint();
+    await settleCover();
+    check(count('temporary')===2 && !shown().includes(coverUrl('temporary')) &&
+      shown().includes('#temporary?thumbnail='),'P05 同尺寸高清图未重试或未升级，尝试 '+count('temporary')+' 次');
+    await setCover('stale');
+    await setCover('persistent');
+    await wait(1850);
+    check(count('stale')===1 && count('persistent')===2 && shown().includes(coverUrl('persistent')),
+      'P05 覆盖旧请求或永久失败时重试上限失效');
+  } finally {window.Image=NativeImage;}
+  cover.remove();
 
   const translation = query('.hl-translation'), pair = query('.hl-views');
   const lyrics = query('.hl-view-lyrics'), queue = query('.hl-view-queue');
@@ -297,6 +425,39 @@ async function verify() {
   check(await untilQueue(()=>query('#page_pc_playlist') && query('#page_pc_playlist')!==previousSheet && page.dataset.hlView==='queue'),'队列退出中重新打开失败');
   query('#page_pc_playlist').__reactFiberTest.memoizedProps.onCancel();
   check(await untilQueue(()=>!query('#page_pc_playlist') && page.dataset.hlView==='lyrics'),'在原生侧栏关闭队列后未能恢复歌词');
+
+  const other=document.createElement('div');
+  other.className='SideSheetWrapper_other';
+  other.innerHTML='<div class="cmd-sidesheet-inner" style="width:170px">独立侧栏</div>';
+  document.body.classList.add('vinyl-mode');
+  document.body.append(other);
+  check(document.body.hasAttribute('data-hl-queue-frame'),'P59 队列定位未生效');
+  const columnTop=query('[class^="TrackDisplayContainer_"]').getBoundingClientRect().top;
+  check(parseFloat(document.body.style.getPropertyValue('--hl-queue-top'))===Math.round(columnTop),'队列外壳顶边没有对齐右栏');
+  const otherWidth=other.firstChild.getBoundingClientRect().width;
+  queue.click();
+  const pendingWidth=other.firstChild.getBoundingClientRect().width;
+  check(otherWidth===170 && pendingWidth===170,'P59 等待队列时独立侧栏被拉宽至 '+pendingWidth);
+  const identified=other.cloneNode(true);
+  identified.firstChild.innerHTML='<div id="page_pc_playlist"></div>';
+  document.body.append(identified);
+  check(identified.firstChild.getBoundingClientRect().width===parseFloat(document.body.style.getPropertyValue('--hl-queue-width')),
+    'P59 已识别的队列侧栏未使用右栏几何');
+  identified.remove();
+  other.remove();
+  document.body.classList.remove('vinyl-mode');
+  const pendingSheet=await untilQueue(()=>query('#page_pc_playlist'));
+  pendingSheet?.__reactFiberTest.memoizedProps.onCancel();
+  check(await untilQueue(()=>!query('#page_pc_playlist')),'P59 队列未关闭');
+
+  mountDelay=1800;
+  const beforeSlow=[opens,closes];
+  queue.click();
+  queue.click();
+  await wait(mountDelay+unmountDelay+200);
+  check(!query('#page_pc_playlist') && page.dataset.hlView==='lyrics' &&
+    opens===beforeSlow[0]+1 && closes===beforeSlow[1]+1,'P04 超时后迟到的原生队列未按最后一次点击关闭');
+  mountDelay=110;
 }
 
 // 歌词列表、页脚和标签分批挂载。原生播放状态先出现在页脚。
@@ -315,9 +476,9 @@ async function verifyRemount() {
     }};
     doc.querySelector('.middle').__reactFiberTest={memoizedProps:{store}};
     const rules=playbackStyle({miniIcon:'',transport:'',speakers:''});
-    win.Function('location','localStorage','css','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(css)')({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
+    win.Function('location','localStorage','css','const host='+hostSource+';'+playbackCall())({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
     const lyrics='[1000,3000](1000,3000,0)第一句\n[4000,4000](4000,4000,0)第二句';
-    win.Function('location','fetch','const createHostAdapter='+createHostAdapter+';('+installLyricMotion.toString()+')('+createWordEmphasis.toString()+')')(
+    win.Function('location','fetch','const host='+hostSource+';'+lyricMotionCall())(
       {protocol:'orpheus:'},async()=>({json:async()=>({yrc:{lyric:lyrics}})}));
     const nextFrame=()=>new Promise(r=>win.requestAnimationFrame(r));
     async function until(test){const until=performance.now()+1200;while(!test() && performance.now()<until)await nextFrame();return test();}
@@ -378,12 +539,72 @@ async function verifyRemount() {
     check(await until(()=>newSeeks===issued+1),'引擎恢复后未补交最后一次定位');
     await nextFrame();await nextFrame();
     check(newSeeks===issued+1,'补交定位超过一次');
+
+    const footer=nextFooter,oldPane=layout.parentElement;
+    const movedRange=footer.querySelector('.slider-vinyl input');
+    const currentTransform=()=>footer.style.getPropertyValue('--hl-page-transform');
+    oldPane.style.transform='translateY(-25%)';
+    check(await until(()=>currentTransform()==='translateY(-25vh)'),'P52 原分页层变换未同步');
+    const playhead=movedRange.__hlPlayhead;
+    const nextPane=doc.createElement('div');
+    oldPane.after(nextPane);
+    nextPane.append(layout);
+    nextPane.style.transform='translateY(-100%)';
+    check(await until(()=>currentTransform()==='translateY(-100vh)'),'P51 页脚未跟随同页新父层：'+currentTransform());
+    oldPane.style.transform='translateY(-50%)';
+    await nextFrame();await nextFrame();
+    check(currentTransform()==='translateY(-100vh)' && playhead && movedRange.__hlPlayhead===playhead,
+      'P51 旧父层仍影响页脚，或换父层重建了进度时钟');
+  } finally {frame.remove();}
+}
+
+function verifyIconFallback() {
+  const frame=document.createElement('iframe');
+  document.body.append(frame);
+  try {
+    const doc=frame.contentDocument, win=frame.contentWindow;
+    const icon='<svg width="20" height="20"><rect width="20" height="20" fill="white"/></svg>';
+    doc.body.innerHTML=`<div class="MiniModeIconBar_test"><button title="mini">${icon}</button></div>
+      <main class="VinylPageContainer_test" data-hl-player="wide">
+        <div class="middle"><button data-testid="tid_playbar_prev_btn">${icon}</button>
+        <button class="play-btn">${icon}</button>
+        <button data-testid="tid_playbar_next_btn">${icon}</button>
+        <button class="hl-mode"></button></div>
+        <div class="hl-volume"><button aria-pressed="true"></button><input type="range"><button></button></div>
+      </main>`;
+    const style=doc.createElement('style');
+    doc.head.append(style);
+    const atlas='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2213%22%20height=%221%22%3E%3Cpath%20d=%22M0%200h13v1H0z%22/%3E%3C/svg%3E';
+    for (const [name,icons] of [
+      ['正常图集',{miniIcon:atlas,transport:atlas,speakers:atlas}],
+      ['助手失败',{miniIcon:'',transport:'',speakers:''}],
+      ['部分图集',{miniIcon:'',transport:atlas,speakers:''}],
+    ]) {
+      style.textContent=playbackStyle(icons);
+      const mini=doc.querySelector('[title="mini"] svg');
+      const native=[...doc.querySelectorAll('.middle svg')];
+      const raw=elt=>win.getComputedStyle(elt);
+      const pseudo=elt=>win.getComputedStyle(elt,'::after');
+      const miniVisible=raw(mini).visibility==='visible' && mini.getBoundingClientRect().width>0;
+      const nativeVisible=native.map(svg=>raw(svg).opacity!=='0' && svg.getBoundingClientRect().width>0);
+      const mode=pseudo(doc.querySelector('.hl-mode')), volume=pseudo(doc.querySelector('.hl-volume button'));
+      const mask=pseudo(native[1].parentElement).webkitMaskImage;
+      console.log(name,JSON.stringify({miniVisible,nativeVisible,mask,mode:mode.content,volume:volume.content}));
+      check(miniVisible===!icons.miniIcon,name+'：迷你播放器原生图标显隐错误');
+      check(nativeVisible.every(visible=>visible===!icons.transport),name+'：原生播放和上下曲图标显隐错误');
+      check(icons.transport ? mask.includes('data:image/') : mask==='none',name+'：播放替代图标蒙版错误');
+      check(icons.transport ? mode.webkitMaskImage.includes('data:image/') : mode.content==='"随机"',
+        name+'：随机播放键缺少可见标记');
+      check(icons.speakers ? volume.webkitMaskImage.includes('data:image/') : volume.content==='"恢复"',
+        name+'：音量键缺少可见标记');
+    }
   } finally {frame.remove();}
 }
 
 const result = query('#result');
 try {
-  Function('location', 'const createHostAdapter='+createHostAdapter+';(' + installLyricMotion.toString() + ')()')({protocol:'orpheus:'});
+  verifyIconFallback();
+  Function('location', 'const host='+hostSource+';'+lyricMotionCall('undefined'))({protocol:'orpheus:'});
   await verify();
   await verifyProgress();
   await verifyRemount();

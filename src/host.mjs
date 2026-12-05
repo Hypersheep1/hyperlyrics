@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 网易云音乐的页面结构、React 节点和播放状态接口。
- * [OUTPUT]: createHostAdapter 提供页面定位、状态读取、操作名与 YRC 时间表解析。
+ * [OUTPUT]: createHostAdapter 提供页面定位、状态读取、播放与播放页更新操作名、YRC 时间表解析。
  * [POS]: 注入入口将同一份适配表传给播放控件、歌词和背景。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -47,6 +47,7 @@ export function createHostAdapter() {
     list:'.area.lyric-mode ul.lyric', rail:'.slider-vinyl:not([data-hl-ghost])',
     lyrics:'async:lyric', seek:'playing/setPlayingPosition', resume:'playing/resume',
     volume:'playing/setVolume', mute:'playing/switchMute', mode:'playing/switchPlayingMode', translate:'setting/changeLyricMode',
+    updateVinylPage:'page:vinylPage/onUpdate',
     resizeDelay:110,
   };
 }

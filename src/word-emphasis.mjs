@@ -1,7 +1,7 @@
 /**
  * [INPUT]: lyric-motion.mjs 传入原文片段、逐词时标和播放位置。仅有行时标时传入行起点。
  * [OUTPUT]: createWordEmphasis 返回当前行的填色与字形绘制函数。只有慢唱段发光，实唱越久光晕越强。
- * [POS]: 原文决定换行和字距。连续波前决定颜色，独立的起落曲线决定字形姿态。慢唱段相邻字重叠升起，形成连续的波。
+ * [POS]: 原文决定换行和字距。容器有尺寸后才缓存测量。连续波前决定颜色，独立的起落曲线决定字形姿态。慢唱段相邻字重叠升起，形成连续的波。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function createWordEmphasis(layer, parts, lineStart) {
@@ -212,11 +212,11 @@ export function createWordEmphasis(layer, parts, lineStart) {
   return (time,width,height,fonts)=>{
     if(!reduced && (width!==measuredWidth || height!==measuredHeight || fonts!==measuredFonts)) {
       const box=layer.getBoundingClientRect();
-      measuredWidth=width;measuredHeight=height;measuredFonts=fonts;
       if(box.width && box.height) {
         const style=getComputedStyle(layer),font=parseFloat(style.fontSize),leading=parseFloat(style.lineHeight)||font*1.2;
         const placements=runs.map(run=>run.measure(box,font,leading));
         for(const place of placements) place();
+        measuredWidth=width;measuredHeight=height;measuredFonts=fonts;
       }
     }
     for(const run of runs) run.paint(time);

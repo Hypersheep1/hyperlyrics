@@ -1,8 +1,8 @@
 /**
- * [INPUT]: NSWorkspace 提供启动事件。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
- * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。Node 路径失效时重新查找，找不到时写日志并正常退出。
- *           每 6 小时检查一次更新，收到 SIGUSR1 时立即检查。网易云与字体脚本都退出后替换后台副本，再以新版重新执行自己。
- * [POS]: 登录项空闲时等候事件。字体脚本报告接管的 PID，监听器串行安排下一次接管。只有从部署目录运行时才自动更新。
+ * [INPUT]: NSWorkspace 提供启动和退出事件。OfficialPlayer 提供唯一的官方宿主路径。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
+ * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。每次派发前校验 Node 版本，失效时重新查找，找不到时写日志并正常退出。
+ *           启动 20 秒后检查。成功后隔 6 小时，失败后隔 30 分钟。有更新器时提供 SIGUSR1 手动检查。无更新器时忽略该信号。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
+ * [POS]: 登录项空闲时等候事件。监听器按派发时的 PID 和启动时间去重。只有接管成功的重开会话能替换该身份。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import AppKit
@@ -34,20 +34,21 @@ private struct Session: Equatable {
 }
 
 private final class Watcher {
-    private let bundleID = "com.netease.163music"
-    // resolvingSymlinksInPath 同时还原磁盘上的大小写。App Store 新装的目录是 NeteaseMusic.app。
-    private let player = URL(fileURLWithPath: "/Applications/NetEaseMusic.app").resolvingSymlinksInPath()
+    private let bundleID = OfficialPlayer.bundleID
+    private let player = OfficialPlayer.find()
     private var node: URL
     private let script: String
     private let started = Date()
     private var attempted: Session?
     private var worker: Process?
-    private var launchObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    private var applyScheduled = false
     private var exitSignals: [DispatchSourceSignal] = []
     private let updater: Updater?
     private let updateQueue = DispatchQueue(label: "io.github.hypersheep1.hyperlyrics.update")
     private var updateTimer: Timer?
-    private var checking = false, lastCheck: Date?, lastCheckFailed = false
+    private var checking = false
+    private var nextCheck = ContinuousClock.now
 
     init(node: URL, script: String, updater: Updater?) {
         self.node = node
@@ -55,24 +56,36 @@ private final class Watcher {
         self.updater = updater
     }
 
-    private func matches(_ app: NSRunningApplication) -> Bool {
-        !app.isTerminated && app.processIdentifier > 0 && app.bundleIdentifier == bundleID
+    private func isOfficial(_ app: NSRunningApplication) -> Bool {
+        guard let player else { return false }
+        return app.processIdentifier > 0 && app.bundleIdentifier == bundleID
             && app.bundleURL?.resolvingSymlinksInPath().path == player.path
     }
 
     private func current() -> NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first(where: matches)
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first { !$0.isTerminated && isOfficial($0) }
     }
 
     func start() {
+        signal(SIGUSR1, SIG_IGN)
         let events = NSWorkspace.shared.notificationCenter
-        launchObserver = events.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
+        let launch = events.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
                                            object: nil, queue: .main) { [self] event in
             guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  matches(app) else { return }
+                  !app.isTerminated, isOfficial(app) else { return }
             consider(app)
         }
-        if updater != nil { startUpdates() }
+        observers.append(launch)
+        if updater != nil {
+            let termination = events.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
+                                                  object: nil, queue: .main) { [self] event in
+                guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      isOfficial(app) else { return }
+                requestApply()
+            }
+            observers.append(termination)
+            startUpdates()
+        }
         for signum in [SIGTERM, SIGINT] {
             signal(signum, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: signum, queue: .main)
@@ -84,6 +97,7 @@ private final class Watcher {
             exitSignals.append(source)
         }
         if let app = current() { consider(app, snapshot: true) }
+        requestApply()
     }
 
     private func consider(_ app: NSRunningApplication, snapshot: Bool = false) {
@@ -92,26 +106,30 @@ private final class Watcher {
         attempted = session
         let child = Process()
         let output = Pipe()
-        if !FileManager.default.isExecutableFile(atPath: node.path) { node = resolveNode(node.path, script: script) }
+        node = resolveNode(node.path, script: script)
         child.executableURL = node
         var arguments = [script, "--watch-pid", String(session.pid)]
         if snapshot && (session.launched ?? started) <= started { arguments.append("--existing") }
+        if updater != nil { arguments.append("--update-check") }
         child.arguments = arguments
         child.standardOutput = output
         child.terminationHandler = { [self] finished in
             DispatchQueue.main.async { [self] in
                 guard worker === finished else { return }
                 worker = nil
-                guard let app = current() else { applyUpdateIfIdle(); return }
-                // 脚本重开客户端后会报告新 PID。用户快速退出再开则产生另一个 PID。
-                let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                let reported = result.split(separator: "\n").compactMap { line -> pid_t? in
-                    guard line.hasPrefix("WATCHED_PID ") else { return nil }
-                    return pid_t(line.dropFirst("WATCHED_PID ".count))
-                }
-                if reported.contains(app.processIdentifier) || (finished.terminationStatus != 0 && reported.isEmpty) {
-                    attempted = Session(app)
-                    return
+                guard let app = current() else { requestApply(); return }
+                let currentSession = Session(app)
+                // 同一 PID 被复用时仍须派发。重开成功须同时核对 PID 与启动时间。
+                if currentSession != session, currentSession.pid != session.pid,
+                   let launched = currentSession.launched {
+                    let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    let adopted = result.split(separator: "\n").contains { line in
+                        let fields = line.split(separator: " ")
+                        return fields.count == 3 && fields[0] == "ATTACHED_PID"
+                            && pid_t(fields[1]) == currentSession.pid
+                            && Double(fields[2]) == launched.timeIntervalSince1970
+                    }
+                    if adopted { attempted = currentSession }
                 }
                 consider(app)
             }
@@ -135,27 +153,35 @@ private final class Watcher {
 
     private func startUpdates() {
         updater?.prepare(automatic: automatic)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [self] in checkForUpdates(manual: false) }
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [self] _ in
-            checkForUpdates(manual: false)
-            applyUpdateIfIdle()
-        }
+        nextCheck = ContinuousClock.now.advanced(by: .seconds(20))
+        scheduleUpdateWake()
         // 字体脚本在用户点按「更多」菜单的版本行时发送 SIGUSR1。
-        signal(SIGUSR1, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
-        source.setEventHandler { [self] in checkForUpdates(manual: true) }
+        source.setEventHandler { [self] in checkForUpdates() }
         source.resume()
         exitSignals.append(source)
     }
 
-    private func checkForUpdates(manual: Bool) {
-        guard let updater, !checking else { return }
-        if !manual {
-            guard automatic else { return }
-            if let lastCheck, Date().timeIntervalSince(lastCheck) < (lastCheckFailed ? 1800 : 21600) { return }
+    private func scheduleUpdateWake() {
+        let remaining = ContinuousClock.now.duration(to: nextCheck).components
+        let seconds = TimeInterval(remaining.seconds) + TimeInterval(remaining.attoseconds) / 1e18
+        // 半小时刻度仍用于重读自动检查设置和重试暂存包。
+        let delay = seconds > 0 ? min(seconds, 1800) : 1800
+        updateTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [self] _ in
+            if ContinuousClock.now >= nextCheck, automatic {
+                checkForUpdates()
+            } else {
+                requestApply()
+                scheduleUpdateWake()
+            }
         }
+    }
+
+    private func checkForUpdates() {
+        guard let updater, !checking else { return }
+        updateTimer?.invalidate()
         checking = true
-        lastCheck = Date()
+        let started = ContinuousClock.now
         updateQueue.async { [self] in
             var failed = false
             do { try updater.check() } catch {
@@ -165,9 +191,22 @@ private final class Watcher {
             }
             DispatchQueue.main.async { [self] in
                 checking = false
-                lastCheckFailed = failed
-                applyUpdateIfIdle()
+                let interval = Duration.seconds(failed ? 1800 : 21600)
+                let deadline = started.advanced(by: interval)
+                let now = ContinuousClock.now
+                nextCheck = deadline > now ? deadline : now.advanced(by: interval)
+                scheduleUpdateWake()
+                requestApply()
             }
+        }
+    }
+
+    private func requestApply() {
+        guard updater != nil, !applyScheduled else { return }
+        applyScheduled = true
+        DispatchQueue.main.async { [self] in
+            applyScheduled = false
+            applyUpdateIfIdle()
         }
     }
 

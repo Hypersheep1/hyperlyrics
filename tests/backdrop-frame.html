@@ -1,0 +1,156 @@
+<!doctype html>
+<!--
+  [INPUT]: 序列化正式背景渲染器。用合成封面、故障注入和可控帧调度驱动真实 WebGL。
+  [OUTPUT]: 检查单次和持续异常、订阅释放、隐藏与销毁后的调度。
+  [POS]: 每种故障使用独立 iframe。帧调度和时间由夹具控制，DOM 和 WebGL 沿用浏览器。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>背景帧恢复回归</title>
+<pre id="result">正在检查背景帧恢复…</pre>
+<script type="module">
+import { createHostAdapter } from '../src/host.mjs';
+import { backdropCall } from '../src/page-modules.mjs';
+
+async function fixture(verify) {
+  const iframe=document.createElement('iframe');
+  iframe.width=500;
+  iframe.height=440;
+  document.body.append(iframe);
+  try {
+    const win=iframe.contentWindow, doc=win.document;
+    doc.body.innerHTML=`<main class="VinylPageContainer_test" data-hl-scene="song">
+      <div data-hl-layout="wide" style="height:320px;position:relative">
+        <div data-testid="tid_vinylcover_cover"><img alt=""></div>
+      </div>
+    </main>`;
+    const page=doc.querySelector('main'), layout=page.firstElementChild, image=doc.querySelector('img');
+    const reduced=win.matchMedia('(prefers-reduced-motion:reduce)').matches;
+    const settle=async()=>{for(let i=0;i<2;i++) await new Promise(resolve=>win.requestAnimationFrame(resolve));};
+    let sequence=0;
+    async function cover() {
+      const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="rgb(${40+30*sequence++},80,120)"/></svg>`;
+      image.src='data:image/svg+xml,'+encodeURIComponent(svg);
+      await image.decode();
+      await settle();
+    }
+    await cover();
+
+    let now=1000, next=0, throws=0, remaining=0, reads=0, draws=0, listening=false;
+    let starts=0, stops=0;
+    const frames=new Map(), timers=new Map(), uncaught=[], reports=[];
+    win.hlModuleFailed=message=>reports.push(message);
+    const request=fn=>{frames.set(++next,fn);return next;};
+    const timeout=(fn,ms)=>{timers.set(++next,{fn,at:now+ms});return next;};
+    function advance(ms) {
+      now+=ms;
+      for(const [id,timer] of [...timers]) if(timer.at<=now && timers.delete(id)) timer.fn();
+      for(const [id,frame] of [...frames]) if(frames.delete(id)) {
+        try {frame(now);} catch(error) {uncaught.push(error.message);}
+      }
+    }
+    function inject() {
+      if(remaining<=0) return;
+      remaining--;
+      throw Error('fixture fault '+(++throws));
+    }
+    const beats={
+      start(){starts++;listening=true;},stop(){stops++;listening=false;},
+      read(){reads++;inject();return {waves:new Float32Array(8)};}
+    };
+    const draw=win.WebGLRenderingContext.prototype.drawArrays;
+    win.WebGLRenderingContext.prototype.drawArrays=function (...args) {
+      if(reduced) inject();
+      draw.apply(this,args);
+      draws++;
+    };
+    win.Function('location','host','beats','performance','requestAnimationFrame','cancelAnimationFrame','setTimeout','clearTimeout',
+      backdropCall('()=>beats'))({protocol:'orpheus:'},createHostAdapter(),beats,{now:()=>now},
+      request,id=>frames.delete(id),timeout,id=>timers.delete(id));
+    for(let i=0;i<20 && !frames.size;i++) await settle();
+    advance(34);
+    const canvas=layout.querySelector('.hl-backdrop');
+    if(!canvas || canvas.hidden || draws!==1 || !page.hasAttribute('data-hl-painted')) throw Error('未完成 WebGL 首帧');
+    const snapshot=()=>({throws,reads,draws,listening,starts,stops,frames:frames.size,timers:timers.size,
+      painted:page.hasAttribute('data-hl-painted'),connected:canvas.isConnected,
+      uncaught:uncaught.length,reports:[...reports],failures:[...win.__hlFailures||[]]});
+    async function fail(count) {
+      remaining=count;
+      if(reduced) await cover();
+      advance(34);
+    }
+    async function scene(name) {page.dataset.hlScene=name;await settle();}
+    return await verify({snapshot,fail,advance,scene,cover,layout,settle,reduced,clearFault(){remaining=0;}});
+  } finally {iframe.remove();}
+}
+
+const cases={
+  async transient({snapshot,fail,advance,scene,reduced}) {
+    await fail(1);
+    const held=snapshot();
+    advance(499);
+    const waiting=snapshot();
+    advance(1);
+    const recovered=snapshot();
+    await scene('comment');
+    await scene('song');
+    advance(34);
+    const external=snapshot();
+    return {passed:held.throws===1 && held.painted && !held.listening &&
+      waiting.draws===held.draws && recovered.draws>held.draws && external.draws>recovered.draws &&
+      held.reports.length===1 && held.reports[0]===held.failures[0] && held.uncaught===0 &&
+      (reduced ? external.reads===0 && external.starts===0 : recovered.listening),
+      held,waiting,recovered,external};
+  },
+  async persistent({snapshot,fail,advance,cover,clearFault}) {
+    await fail(Infinity);
+    await cover();
+    advance(499);
+    const waiting=snapshot();
+    advance(1);
+    advance(500);
+    const failing=snapshot();
+    clearFault();
+    advance(500);
+    const recovered=snapshot();
+    return {passed:waiting.throws===1 && failing.throws===3 && !failing.listening &&
+      failing.reports.length===1 && failing.failures.length===1 && failing.uncaught===0 &&
+      recovered.draws>failing.draws && recovered.timers===0,waiting,failing,recovered};
+  },
+  async hidden({snapshot,fail,advance,scene,clearFault}) {
+    await fail(Infinity);
+    const before=snapshot();
+    await scene('comment');
+    const hidden=snapshot();
+    advance(2000);
+    const dormant=snapshot();
+    clearFault();
+    await scene('song');
+    advance(34);
+    const shown=snapshot();
+    return {passed:before.timers===1 && hidden.timers===0 && hidden.frames===0 && !hidden.listening &&
+      dormant.throws===before.throws && shown.draws>dormant.draws,before,hidden,dormant,shown};
+  },
+  async disposed({snapshot,fail,advance,layout,settle}) {
+    await fail(Infinity);
+    const before=snapshot();
+    layout.remove();
+    await settle();
+    const disposed=snapshot();
+    advance(2000);
+    const dormant=snapshot();
+    return {passed:before.timers===1 && !disposed.connected && !disposed.painted &&
+      disposed.timers===0 && disposed.frames===0 && !disposed.listening && dormant.throws===before.throws,
+      before,disposed,dormant};
+  }
+};
+const results=[];
+for(const [name,verify] of Object.entries(cases)) {
+  try {results.push({name,...await fixture(verify)});}
+  catch(error) {results.push({name,passed:false,error:error.message});}
+}
+const result=document.querySelector('#result');
+result.textContent=JSON.stringify(results);
+result.dataset.status=results.every(test=>test.passed)?'passed':'failed';
+</script>

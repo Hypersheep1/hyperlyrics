@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  [INPUT]: 加载播放页使用的背景和歌词渲染器。色场使用真实 WebGL。
-  [OUTPUT]: 核对缩放、画帧频率、节拍起伏和明度。验证丢失 GPU 上下文与取色失败后的恢复。
+  [INPUT]: 给歌词渲染器传入真实填色工厂，给背景渲染器传入假节拍工厂。色场使用真实 WebGL。
+  [OUTPUT]: 核对缩放、画帧频率、节拍起伏和明度。验证解码、缺图、取色失败及 GPU 丢失后的回退与恢复。正常换图保留淡变。未处理的页面异常或 Promise 拒绝使测试失败。
   [POS]: 真实 ResizeObserver 交付每次尺寸变化。可控时钟区分连续拖动和 110 毫秒停稳。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -24,15 +24,21 @@
   <div class="page-footer"><div class="slider-vinyl"><input type="range" value="0"></div></div>
 </main>
 <script type="module">
-import { createHostAdapter } from '../src/host.mjs';
-import { installBackdrop } from '../src/backdrop.mjs';
-import { installLyricMotion } from '../src/lyric-motion.mjs';
+import { createWordEmphasis } from '../src/word-emphasis.mjs';
+import { hostSource, lyricMotionCall, backdropCall } from '../src/page-modules.mjs';
 const paint = () => new Promise(requestAnimationFrame);
 const check = (condition, message) => { if (!condition) throw Error(message); };
 const layout = document.querySelector('[data-hl-layout]'), image = layout.querySelector('img');
 const output = document.querySelector('#result'), name = 'prefers-reduced-motion';
 const reduced = matchMedia('(' + name + ': reduce)').matches;
 const readings = {height:0, allocations:0, listening:false, starts:0};
+function fail(reason) {
+  if (output.dataset.status === 'failed') return;
+  output.textContent += '\n' + reason;
+  output.dataset.status = 'failed';
+}
+window.addEventListener('error', event => fail(event.message));
+window.addEventListener('unhandledrejection', event => fail(event.reason));
 function resizeTimers() {
   let time = 0, serial = 0;
   const timers = new Map();
@@ -74,9 +80,9 @@ async function run() {
     read() {return {waves:new Float32Array([.24,.75,0,0,0,0,0,0])};}
   };
   const clock = resizeTimers();
-  for (const render of [installLyricMotion,installBackdrop]) {
-    const install = Function('location','createBeatTap','setTimeout','clearTimeout','const createHostAdapter='+createHostAdapter+';(' + render.toString() + ')(createBeatTap)');
-    install({protocol:'orpheus:'}, () => beats, clock.set, clock.clear);
+  for (const [render, dependency] of [[lyricMotionCall('dependency'), createWordEmphasis], [backdropCall('dependency'), () => beats]]) {
+    const install = Function('location','dependency','setTimeout','clearTimeout','const host='+hostSource+';'+render);
+    install({protocol:'orpheus:'}, dependency, clock.set, clock.clear);
   }
   const deadline = performance.now() + 3000;
   while ((!layout.closest('main').hasAttribute('data-hl-painted') || !layout.querySelector('[aria-current="true"]')) && performance.now() < deadline) await paint();
@@ -170,7 +176,8 @@ async function run() {
       onSize = actual => {
         if (actual !== width) return;
         onSize = null;
-        resolve();
+        // 下一帧再改宽度，避免在同一轮尺寸通知中触发下一次缩放。
+        requestAnimationFrame(resolve);
       };
       layout.style.width = width + 'px';
     });
@@ -195,7 +202,7 @@ async function run() {
   clock.advance(1);
   await paint(); await paint();
   const stats = {maximumShift,innerMotion:delta(peak,.08,.3),outerMotion:delta(peak,.40,.60),idleReads, allocationsDuringDrag, listenedDuringDrag, heldWidth, endWidth, settledWidth:canvas.width};
-  output.textContent = JSON.stringify(stats);
+  if (output.dataset.status !== 'failed') output.textContent = JSON.stringify(stats);
   check(idleReads === 0, '播放行未变时仍在读取舞台高度');
   check(!listenedDuringDrag, '画布冻结期间仍在采集节拍');
   check(allocationsDuringDrag === 0 && endWidth === heldWidth, '拖动过程中重新分配了背景画布');
@@ -234,6 +241,34 @@ async function run() {
   image.src=clean;
   await image.decode();
   await until(()=>!canvas.hidden && page.hasAttribute('data-hl-painted'),'下一张可读封面未恢复');
+  const hasBackdrop=()=>!canvas.hidden && page.hasAttribute('data-hl-painted');
+  const settleCover=async()=>{await paint();await paint();};
+  async function cover(url) {
+    image.src=url;
+    try {await image.decode();} catch {}
+    await settleCover();
+  }
+  const label=image.parentNode;
+  await cover('data:image/png;base64,invalid');
+  const failedCleared=canvas.hidden && !page.hasAttribute('data-hl-painted') && !readings.listening;
+  await cover(clean);
+  check(hasBackdrop(),'坏图之后未恢复背景');
+  image.remove();
+  await settleCover();
+  const missingCleared=canvas.hidden && !page.hasAttribute('data-hl-painted') && !readings.listening;
+  image.dispatchEvent(new Event('load'));
+  await settleCover();
+  const staleIgnored=!hasBackdrop();
+  label.append(image);
+  await settleCover();
+  check(hasBackdrop(),'已加载的封面重新挂载后未恢复背景');
+  check(failedCleared && missingCleared && staleIgnored,
+    'L39/L40: 坏图清除='+failedCleared+' 缺图清除='+missingCleared+' 忽略迟到旧图='+staleIgnored);
+  await cover(colored.toDataURL());
+  const activeProgram=gl.getParameter(gl.CURRENT_PROGRAM);
+  const mixing=()=>gl.getUniform(activeProgram,gl.getUniformLocation(activeProgram,'mixing'));
+  check(hasBackdrop() && (reduced ? mixing()===1 : mixing()>0 && mixing()<1),'正常换图没有保持色场过渡');
+  await until(()=>mixing()===1,'色场淡变未结束');
   const originalDraw=gl.drawArrays.bind(gl);
   let draws=0;
   gl.drawArrays=(...args)=>{draws++;originalDraw(...args);};
@@ -242,15 +277,19 @@ async function run() {
   check(draws <= (reduced ? 1 : Math.ceil((performance.now()-start)*.03)+1),'稳态背景超出 30 帧预算');
   if(!reduced) check(draws>0,'稳态背景停止流动');
   delete gl.drawArrays;
-  output.textContent=JSON.stringify({...stats,steadyDraws:draws,contextRestored:true,coverRecovered:true});
   layout.removeAttribute('data-hl-layout');
   await paint();
   check(!readings.listening, '移除画布时未归还音频');
+  return {...stats,steadyDraws:draws,contextRestored:true,coverRecovered:true};
 }
 try {
-  await run(); output.dataset.status='passed';
+  const stats = await run();
+  if (output.dataset.status !== 'failed') {
+    output.textContent = JSON.stringify(stats);
+    output.dataset.status = 'passed';
+  }
 } catch (e) {
-  output.textContent += '\n' + e.message; output.dataset.status='failed';
+  fail(e.message);
 }
 </script>
 </html>

@@ -1,25 +1,21 @@
 /**
- * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。render-symbols 从系统生成控件图标。
- *           官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
- * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。向监听器报告已接管的 PID。officialPaths 供测试核对路径还原。
+ * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。page-modules.mjs 提供页面模块的注入调用与失败上报。playback-style.mjs 提供播放页样式。render-symbols 从系统生成控件图标。
+ *           核对两种已知目录拼写与包标识。跳过缺少 bundleURL 的进程记录。官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
+ * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。首次接管成功后，后续目标的接管错误按目标限报。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 还原路径，findOfficialPaths 核对候选包身份。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
- *           先装入播放控件和歌词，再启用依赖播放时钟的背景。
- * [POS]: 跟随官方主进程的生命周期。watch-player.swift 串行调度自动接管，并接收 SIGUSR1 检查更新。
+ *           可见时分批检查 CSSOM 内的字体声明。以 CSSOM 读取现有及新增节点的内联字体。保留以 dolphin 或 dolphin-s 开头的图标字体栈。逐模块记录页内 JS 来源。样式节点记录实际写入的 CSS 来源。
+ *           先装入播放控件和歌词，再启用依赖播放时钟的背景。模块异常统一经 reportPageFailure 上报。
+ * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。注入前的连接超时可限时重试。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHostAdapter } from './host.mjs';
-import { createWordEmphasis } from './word-emphasis.mjs';
-import { installLyricMotion } from './lyric-motion.mjs';
-import { installBackdrop } from './backdrop.mjs';
-import { createBeatTap } from './beat-tap.mjs';
-import { installPlayback } from './playback.mjs';
+import { backdropCall, hostSource, lyricMotionCall, playbackCall, reportPageFailure } from './page-modules.mjs';
 import { playbackStyle } from './playback-style.mjs';
 import { installResizeGuard } from './resize-guard.mjs';
 import { startGlass } from './glass-bridge.mjs';
-import { startUpdateBridge } from './update-bridge.mjs';
+import { bundleVersion, startUpdateBridge } from './update-bridge.mjs';
 import { installUpdateNotice } from './update-notice.mjs';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -36,27 +32,45 @@ export function officialPaths(app = '/Applications/NetEaseMusic.app') {
 
 const run = promisify(execFile);
 const address = '127.0.0.1';
-const { app, executable } = officialPaths();
+let app, executable;
 const bundleId = 'com.netease.163music';
+export function findOfficialPaths(applications = '/Applications') {
+  const paths = new Map();
+  for (const name of ['NetEaseMusic.app', 'NeteaseMusic.app']) {
+    const candidate = officialPaths(applications + '/' + name);
+    if (paths.has(candidate.app)) continue;
+    try {
+      const id = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-',
+        candidate.app + '/Contents/Info.plist'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      if (id.trim() === bundleId) paths.set(candidate.app, candidate);
+    } catch { /* 候选不是可读取的应用包。 */ }
+  }
+  if (paths.size === 1) return paths.values().next().value;
+}
 const testedHosts = new Set(['3.1.12']);
 const report = message => console.error(new Date().toISOString(),message);
 
-async function officialPID(quitPID = 0) {
+async function officialPID(quitPID = 0, includeLaunch = false) {
   const script = `
     ObjC.import('AppKit');
     const running = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('${bundleId}');
-    let pid = 0;
+    let pid = 0, launched;
     for (let i = 0; i < running.count; i++) {
       const entry = running.objectAtIndex(i);
-      if (ObjC.unwrap(entry.bundleURL.URLByResolvingSymlinksInPath.path) !== ${JSON.stringify(app)}) continue;
+      const url = entry.bundleURL;
+      if (!url || url.isNil()) continue;
+      if (ObjC.unwrap(url.URLByResolvingSymlinksInPath.path) !== ${JSON.stringify(app)}) continue;
       pid = Number(entry.processIdentifier);
+      if (${includeLaunch}) launched = Number(entry.launchDate.timeIntervalSince1970);
       if (pid === ${quitPID} && !entry.terminate) pid = -pid;
       break;
     }
-    pid;
+    ${includeLaunch} ? pid + ' ' + launched : pid;
   `;
   const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script]);
-  return Number(stdout.trim());
+  if (!includeLaunch) return Number(stdout.trim());
+  const [pid, launched] = stdout.trim().split(' ').map(Number);
+  return { pid, launched };
 }
 
 async function playerArguments(pid) {
@@ -102,14 +116,17 @@ async function launchPlayer() {
   ]);
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
-    const pid = await officialPID();
-    if (pid > 0) return { pid, port };
+    const { pid, launched } = await officialPID(0, true);
+    if (pid > 0) return { pid, port, launched };
     await delay(160);
   }
   throw new Error('未找到启动后的网易云主进程。');
 }
 
 async function selectPlayer(watchPID, existing) {
+  const paths = findOfficialPaths();
+  if (!paths) throw new Error('请在应用程序目录保留一份官方网易云音乐。');
+  ({ app, executable } = paths);
   const current = watchPID || await officialPID();
   if (current) {
     const args = await playerArguments(current);
@@ -146,9 +163,8 @@ function applyTypography() {
 
   const families = 'system-ui, "PingFang SC", sans-serif';
   const textFonts = /PingFang SC|SFPro-Regular|Helvetica|Arial|MiSans|desktop-ui-tag-font/i;
-  const ignored = /monospace|^dolphin(?:-s)?$/i;
+  const ignored = /monospace|^(["']?)dolphin(?:-s)?\1\s*(?:,|$)/i;
   const fixedTagSizes = new Map([['small', '9px'], ['medium', '11px'], ['large', '11px']]);
-  const seenSheets = new WeakMap();
   let changes = 0;
 
   function replaceFont(style, selector = '') {
@@ -162,47 +178,69 @@ function applyTypography() {
     changes++;
   }
 
-  function updateRules(rules) {
+  function* updateRules(rules) {
     for (const rule of rules) {
       if (rule.type === CSSRule.STYLE_RULE) {
         replaceFont(rule.style, rule.selectorText);
-        const size = /\.cmd-tag-sizeAdjustSupport\.cmd-tag-size-(small|medium|large)\b/.exec(rule.selectorText);
-        if (size && ['18px', '22px'].includes(rule.style.fontSize)) {
-          rule.style.fontSize = fixedTagSizes.get(size[1]);
+        const fontSize = rule.style.fontSize;
+        if (fontSize === '18px' || fontSize === '22px') {
+          const size = /\.cmd-tag-sizeAdjustSupport\.cmd-tag-size-(small|medium|large)\b/.exec(rule.selectorText);
+          if (size) rule.style.fontSize = fixedTagSizes.get(size[1]);
         }
       }
-      if (rule.cssRules) updateRules(rule.cssRules);
-      else if (rule.styleSheet) updateSheet(rule.styleSheet);
+      yield;
+      const nested = rule.cssRules;
+      if (nested) yield* updateRules(nested);
+      else if (rule.styleSheet) yield* updateSheet(rule.styleSheet);
     }
   }
 
-  function updateSheet(sheet) {
+  function* updateSheet(sheet) {
+    yield;
     try {
       const rules = sheet.cssRules;
-      if (!rules) return;
-      const last = rules[rules.length-1], seen = seenSheets.get(sheet);
-      if (seen && seen.count === rules.length && seen.last === last && seen.text === last?.cssText) return;
-      updateRules(rules);
-      seenSheets.set(sheet, {count:rules.length,last,text:last?.cssText});
+      if (rules) yield* updateRules(rules);
     } catch (error) {
       if (error.name !== 'SecurityError') throw error;
     }
   }
 
-  function scanSheets() {
+  function* scanSheets() {
     for (const sheet of document.styleSheets) {
-      if (!['hl-motion-style','hl-playback-style','hl-backdrop-style'].includes(sheet.ownerNode?.id)) updateSheet(sheet);
+      if (!['hl-motion-style','hl-playback-style','hl-backdrop-style'].includes(sheet.ownerNode?.id)) yield* updateSheet(sheet);
     }
   }
 
-  const inlineFont = '[style*="font-family"], [style*="font:"]';
+  // CSSOM 原地写入不会触发 DOM 变更。可见时轮转检查，每批最多访问 512 条规则或样式表。
+  let cursor, timer;
+  function scanBatch(limit = 512) {
+    cursor ??= scanSheets();
+    for (let i = 0; i < limit; i++) {
+      if (cursor.next().done) {
+        cursor = undefined;
+        break;
+      }
+    }
+  }
+  function syncScan(limit) {
+    if (document.hidden) {
+      clearInterval(timer);
+      timer = undefined;
+    } else if (timer === undefined) {
+      scanBatch(limit);
+      timer = setInterval(scanBatch, 250);
+    }
+  }
+
+  const inlineFont = '[style*="font" i]';
   function scanInline(node) {
     if (!(node instanceof Element)) return;
     if (node.matches(inlineFont)) replaceFont(node.style);
     for (const child of node.querySelectorAll(inlineFont)) replaceFont(child.style);
   }
 
-  scanSheets();
+  syncScan(Infinity);
+  document.addEventListener('visibilitychange', () => syncScan());
   scanInline(document.body);
   document.body.style.fontFamily = families;
   const observer = new MutationObserver(records => {
@@ -217,58 +255,75 @@ function applyTypography() {
   observer.observe(document.documentElement, {
     subtree: true, childList: true, attributes: true, attributeFilter: ['style'],
   });
-  // CSS-in-JS 通过 insertRule 添加样式时不会触发 DOM 变更。
-  setInterval(scanSheets, 1000);
   window.__neteaseTypography = { families, changes };
   return window.__neteaseTypography;
 }
 
-function installModules(modules) {
+function installModules(modules, version, report) {
   if (location.protocol !== 'orpheus:') return;
-  const failures = window.__hlFailures ||= [];
-  for (const [name,install] of modules) {
+  // 空数组表示已注入且没有失败。巡检据此区分「未注入」与「无失败」。
+  window.__hlFailures ||= [];
+  const versions = version ? (window.__hlJsVersions ||= Object.create(null)) : window.__hlJsVersions;
+  for (const [name,install,marker] of modules) {
     function start() {
-      try { install(); }
-      catch (error) {
-        const message = name + ': ' + String(error).slice(0,500);
-        if (!failures.includes(message)) {
-          failures.push(message);
-          window.hlModuleFailed?.(message);
+      try {
+        if (!versions) { install(); return; }
+        const style = marker.startsWith('hl-');
+        const installed = () => style ? document.getElementById(marker) : window[marker];
+        const before = installed();
+        const priorCss = style ? before?.textContent : undefined;
+        let current;
+        try { install(); }
+        finally {
+          current = installed();
+          if (style && current && (current !== before || current.textContent !== priorCss)) {
+            if (version) current.dataset.hlCssVersion = version;
+            else delete current.dataset.hlCssVersion;
+          }
         }
+        if (!current) return;
+        // 旧守卫只能证明模块已经存在。重入不能补写旧 JS 的来源。
+        if (!(name in versions)) versions[name] = before ? null : version;
+        else if (!before && versions[name] !== version) versions[name] = null;
+      } catch (error) {
+        report(name, error);
       }
     }
     if (name === 'resize-guard' || document.body) start();
     else document.addEventListener('DOMContentLoaded',start,{once:true});
   }
 }
-export function documentSource(css) {
+export function documentSource(css, version = null) {
   const modules = [
-    ['resize-guard',installResizeGuard,''],
-    ['typography',applyTypography,''],
-    ['playback',installPlayback,JSON.stringify(css)+',host'],
-    ['update-notice',installUpdateNotice,''],
-    ['lyric-motion',installLyricMotion,createWordEmphasis+',host'],
-    ['backdrop',installBackdrop,createBeatTap+',host'],
-  ].map(([name,install,args]) => '['+JSON.stringify(name)+',()=>('+install+')('+args+')]');
-  return '(()=>{const host=('+createHostAdapter+')();('+installModules+')(['+modules.join(',')+']);})()';
+    ['resize-guard','('+installResizeGuard+')()','__hlResizeGuard'],
+    ['typography','('+applyTypography+')()','__neteaseTypography'],
+    ['playback',playbackCall(JSON.stringify(css)),'hl-playback-style'],
+    ['update-notice','('+installUpdateNotice+')()','__hlUpdate'],
+    ['lyric-motion',lyricMotionCall(),'hl-motion-style'],
+    ['backdrop',backdropCall(),'hl-backdrop-style'],
+  ].map(([name,call,marker]) => '['+JSON.stringify(name)+',()=>'+call+','+JSON.stringify(marker)+']');
+  return '(()=>{const host='+hostSource+';('+installModules+')(['+modules.join(',')+'],'+JSON.stringify(version)+','+reportPageFailure+');})()';
 }
 async function pageSource() {
   const renderer = fileURLToPath(new URL('../MacOS/render-symbols', import.meta.url));
   let icons = {miniIcon:'',transport:'',speakers:''};
   try { icons = JSON.parse((await run(renderer, [])).stdout); }
   catch (error) { report('render-symbols: '+error.message); }
-  return documentSource(playbackStyle(icons));
+  return documentSource(playbackStyle(icons), bundleVersion() || null);
 }
+
+class RetryableAttachError extends Error {}
 
 async function attach(url, source) {
   const socket = new WebSocket(url);
   const pending = new Map();
   let serial = 0;
+  let canRetry = true;
   try {
     await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('连接 DevTools 超时')), 3000);
+      const timeout = setTimeout(() => reject(new RetryableAttachError('连接 DevTools 超时')), 3000);
       socket.addEventListener('open', () => { clearTimeout(timeout); resolve(); }, { once: true });
-      socket.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('无法连接 DevTools')); }, { once: true });
+      socket.addEventListener('error', () => { clearTimeout(timeout); reject(new RetryableAttachError('无法连接 DevTools')); }, { once: true });
     });
     socket.addEventListener('message', event => {
       const { id, result, error, method, params } = JSON.parse(event.data);
@@ -283,7 +338,8 @@ async function attach(url, source) {
       return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(method + ' 超时'));
+          const Failure = canRetry ? RetryableAttachError : Error;
+          reject(new Failure(method + ' 超时'));
         }, 3000);
         pending.set(id, (result, error) => {
           clearTimeout(timeout);
@@ -298,6 +354,8 @@ async function attach(url, source) {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Runtime.addBinding',{name:'hlModuleFailed'});
+    // 登记发送后，超时无法证明脚本未安装。停止重试该目标，避免重复注入。
+    canRetry = false;
     await send('Page.addScriptToEvaluateOnNewDocument', { source });
     const evaluation = await send('Runtime.evaluate', { expression: source, returnByValue: true });
     if (evaluation.exceptionDetails) throw new Error('页面脚本无法解析：'+(evaluation.exceptionDetails.exception?.description || evaluation.exceptionDetails.text));
@@ -311,13 +369,15 @@ async function attach(url, source) {
 async function main() {
   if (typeof WebSocket !== 'function') throw new Error('启动器需要 Node.js 22 或更新版本。');
   const options = process.argv.slice(2);
-  if (options.length && (options[0] !== '--watch-pid' || !/^[1-9]\d{0,9}$/.test(options[1] || '') ||
+  const updateCheck = options.at(-1) === '--update-check';
+  if (updateCheck) options.pop();
+  if ((options.length || updateCheck) && (options[0] !== '--watch-pid' || !/^[1-9]\d{0,9}$/.test(options[1] || '') ||
       options.length > 3 || (options.length === 3 && options[2] !== '--existing'))) throw new Error('监听参数无效。');
   const watchPID = Number(options[1]) || 0;
   const parent = process.ppid;
   const player = await selectPlayer(watchPID, options[2] === '--existing');
   if (!player) return;
-  const { pid, port } = player;
+  const { pid, port, launched } = player;
   if (watchPID) process.stdout.write('WATCHED_PID ' + pid + '\n');
   const version = await run('/usr/bin/plutil',['-extract','CFBundleShortVersionString','raw','-o','-',app+'/Contents/Info.plist'])
     .then(r=>r.stdout.trim(),()=>'未知');
@@ -328,35 +388,68 @@ async function main() {
   const source = await pageSource();
   const glass = startGlass(pid);
   // 只有监听器启动的进程才转交检查请求。手动启动时父进程是启动脚本，信号会结束它。
-  const updates = startUpdateBridge({ requestCheck: watchPID ? () => process.kill(parent, 'SIGUSR1') : null });
+  const updates = startUpdateBridge({
+    requestCheck: updateCheck && parent > 1 ? () => {
+      if (process.ppid === parent) process.kill(parent, 'SIGUSR1');
+    } : null,
+  });
   const sessions = new Map();
   const startupDeadline = Date.now() + 20000;
   let verified = false;
-  let attached = false, attachError;
+  const attachRetryDeadline = startupDeadline + 40000;
+  const failedTargets = new Map();
+  const reportedTargets = new Set();
+  let attached = false, transientAttachError;
+  let retryDelay = 1000;
   try {
     while (alive(pid) && (!watchPID || (parent > 1 && process.ppid === parent))) {
+      let owned = false;
       try {
         if (!verified) verified = await ownsListener(pid, port);
         if (!verified) throw new Error('官方主进程尚未监听本机端口。');
+        owned = true;
         const response = await fetch(endpoint + '/json/list', { signal: AbortSignal.timeout(1200), redirect: 'error' });
         if (!response.ok) throw new Error('DevTools 尚未就绪');
         const targets = await response.json();
+        if (!Array.isArray(targets)) throw new Error('DevTools 页面列表格式无效');
+        const active = new Set();
         for (const target of targets) {
-          if (target.type !== 'page' || !target.url.startsWith('orpheus:') || !target.webSocketDebuggerUrl) continue;
-          const url = new URL(target.webSocketDebuggerUrl);
+          const id = target?.id;
+          if (typeof id !== 'string' || !id) continue;
+          active.add(id);
+          if (target.type !== 'page' || typeof target.url !== 'string' || !target.url.startsWith('orpheus:') ||
+              typeof target.webSocketDebuggerUrl !== 'string') continue;
+          let url;
+          try { url = new URL(target.webSocketDebuggerUrl); } catch { continue; }
           if (url.protocol !== 'ws:' || url.host !== allowedHost || !url.pathname.startsWith('/devtools/page/')) continue;
-          if (sessions.get(target.id)?.readyState === WebSocket.OPEN) continue;
+          if (sessions.get(id)?.readyState === WebSocket.OPEN || failedTargets.has(id)) continue;
           try {
             const socket = await attach(url, source);
-            sessions.set(target.id, socket);
+            sessions.set(id, socket);
             glass.connect(socket);
             updates.connect(socket);
+            if (!attached && watchPID) {
+              const birth = Number.isFinite(launched) ? ' ' + launched : '';
+              process.stdout.write('ATTACHED_PID ' + pid + birth + '\n');
+            }
             attached = true;
           } catch (error) {
-            attachError = error.message;
+            if (error instanceof RetryableAttachError) transientAttachError = error.message;
+            else failedTargets.set(id, error.message);
+            if (attached && !reportedTargets.has(id)) {
+              reportedTargets.add(id);
+              const targetId = id.replace(/[\r\n]/g, ' ').slice(0, 80);
+              const detail = String(error.message).replace(/[\r\n]/g, ' ').slice(0, 500);
+              report('网易云网页接管失败（' + targetId + '）：' + detail);
+            }
           }
         }
-        const active = new Set(targets.map(target => target.id));
+        for (const id of reportedTargets) {
+          if (!active.has(id)) reportedTargets.delete(id);
+        }
+        for (const id of failedTargets.keys()) {
+          if (!active.has(id)) failedTargets.delete(id);
+        }
         for (const [id, socket] of sessions) {
           if (active.has(id)) continue;
           socket.close();
@@ -367,9 +460,15 @@ async function main() {
       }
 
       if (!attached && Date.now() > startupDeadline) {
-        throw new Error('网易云音乐已打开，但未能连接它的网页界面。'+(attachError || ''));
+        const permanentError = failedTargets.values().next().value;
+        if (!watchPID || !owned || permanentError || (transientAttachError && Date.now() >= attachRetryDeadline)) {
+          throw new Error('网易云音乐已打开，但未能连接它的网页界面。' + (permanentError || transientAttachError || ''));
+        }
+        if (retryDelay === 1000) report('网易云网页尚未就绪，继续等待。');
+        retryDelay = Math.min(retryDelay * 2, 8000);
+        verified = false;
       }
-      await delay(1000);
+      await delay(attached ? 1000 : retryDelay);
     }
   } finally {
     for (const socket of sessions.values()) socket.close();

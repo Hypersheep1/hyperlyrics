@@ -1,0 +1,152 @@
+<!doctype html>
+<!--
+  [INPUT]: 正式歌词渲染器、原生焦点事件和合成播放时钟。
+  [OUTPUT]: 检查键盘浏览失焦回位、舞台内迁移、歌词替换及重建后的监听数量。
+  [POS]: 每种场景使用独立 iframe。只用真实帧和浏览器派发的失焦事件。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>歌词键盘失焦回位</title>
+<pre id="result">正在检查歌词焦点…</pre>
+<script type="module">
+import { createHostAdapter } from '../src/host.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
+
+function check(condition, message) {
+  if(!condition) throw Error(message);
+}
+async function fixture(verify) {
+  const iframe=document.createElement('iframe');
+  iframe.width=320;
+  iframe.height=520;
+  document.body.append(iframe);
+  try {
+    const win=iframe.contentWindow, doc=win.document;
+    doc.body.innerHTML=`<style>
+      body {margin:0}
+      .area {height:490px}
+      [data-hl-layout] {--hl-size:22px!important}
+      .hl-stage {inset:0!important}
+    </style><main class="VinylPageContainer_test">
+      <div data-hl-layout="wide"><div class="area lyric-mode"><ul class="lyric"></ul></div></div>
+      <div class="page-footer"><div class="slider-vinyl"><input type="range" max="480" value="240"></div></div>
+    </main>`;
+    let list=doc.querySelector('ul');
+    for(let i=0;i<120;i++) {
+      const line=doc.createElement('li'), p=doc.createElement('p');
+      line.className='line';
+      line.dataset.time=i*4;
+      p.textContent=i%3?`第 ${i} 行`:`第 ${i} 行较长，覆盖焦点迁移时的自动换行`;
+      line.append(p);
+      list.append(line);
+    }
+    const playing={playingState:1,resourceTrackId:'fixture'};
+    list.__reactFiberFixture={memoizedProps:{store:{getState:()=>({playing}),dispatch(){}}}};
+    const events=[], registrations=new Map();
+    const proto=win.EventTarget.prototype;
+    for(const [method,key] of [['addEventListener','adds'],['removeEventListener','removes']]) {
+      const original=proto[method];
+      proto[method]=function(type,...args) {
+        if(type==='focusout' && this.matches?.('.hl-stage')) {
+          if(!registrations.has(this)) registrations.set(this,{adds:0,removes:0});
+          registrations.get(this)[key]++;
+        }
+        return original.call(this,type,...args);
+      };
+    }
+    doc.addEventListener('focusout',event=>events.push({
+      from:event.target, to:event.relatedTarget, time:win.performance.now()
+    }));
+    win.Function('location','host',lyricMotionCall('null'))({protocol:'orpheus:'},createHostAdapter());
+
+    const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
+    async function until(test, timeout=2500) {
+      const end=win.performance.now()+timeout;
+      while(!test() && win.performance.now()<end) await paint();
+      return test();
+    }
+    const stage=()=>doc.querySelector('.hl-stage');
+    const active=()=>stage()?.querySelector('[aria-current="true"]');
+    const browse=()=>stage().hasAttribute('data-browsing');
+    const center=()=>{const box=active()?.getBoundingClientRect();return box ? (box.top+box.bottom)/2 : NaN;};
+    const paintTwice=async()=>{await paint();await paint();};
+    check(await until(()=>active()?.dataset.time==='240'),'未挂载当前歌词');
+    await paintTwice();
+    const anchor=center();
+    function arrow(count) {
+      for(let i=0;i<count;i++) doc.activeElement.dispatchEvent(new win.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+      return doc.activeElement;
+    }
+    async function enter() {
+      active().focus({preventScroll:true});
+      const focused=arrow(8);
+      await paintTwice();
+      check(focused.dataset.time==='272' && browse() && Math.abs(center()-anchor)>100,'方向键未进入浏览');
+      return focused;
+    }
+    async function returned() {
+      const start=win.performance.now(), strip=stage().firstElementChild;
+      const transform=strip.style.transform, opacity=stage().style.opacity;
+      const began=await until(()=>!browse() || strip.style.transform!==transform || stage().style.opacity!==opacity,500);
+      const onset=began?Math.round(win.performance.now()-start):null;
+      const settled=began && await until(()=>!browse() && Math.abs(center()-anchor)<1);
+      return {onset,settled,center:Math.round(center()),anchor:Math.round(anchor)};
+    }
+    async function replaceList() {
+      const old=stage(), next=list.cloneNode(true);
+      next.__reactFiberFixture=list.__reactFiberFixture;
+      list.replaceWith(next);
+      list=next;
+      check(await until(()=>!old.isConnected && active()?.dataset.time==='240'),'旧舞台未销毁或新舞台未完成布局');
+      await paintTwice();
+      return old;
+    }
+    return await verify({doc,stage,events,registrations,enter,arrow,returned,replaceList,browse,center,active,list,until});
+  } finally {iframe.remove();}
+}
+
+const cases={
+  async blur({doc,stage,events,enter,arrow,returned,browse,center,active}) {
+    const focused=await enter(), held=center();
+    const next=stage().querySelector('.hl-line[data-time="276"]');
+    next.focus({preventScroll:true});
+    await new Promise(resolve=>setTimeout(resolve,150));
+    const inside=events.some(event=>event.from===focused && event.to===next) && doc.activeElement===next && browse() && Math.abs(center()-held)<1;
+    const later=arrow(1);
+    const renewed=later.dataset.time==='280' && browse();
+    later.blur();
+    const outside=events.some(event=>event.from===later && event.to===null) && doc.activeElement===doc.body;
+    const recovery=await returned();
+    return {passed:inside && renewed && outside && recovery.settled && active()?.dataset.time==='240',
+      inside,renewed,outside,recovery};
+  },
+  async replacement({doc,stage,events,enter,returned,list,until}) {
+    const focused=await enter();
+    list.querySelector('li[data-time="272"] p').textContent='翻译更新后的原文';
+    await until(()=>!focused.isConnected);
+    const replacement=stage().querySelector('.hl-line[data-time="272"]');
+    const replaced=!focused.isConnected && replacement?.textContent==='翻译更新后的原文';
+    const lost=events.some(event=>event.from===focused && event.to===null) && doc.activeElement===doc.body;
+    const recovery=await returned();
+    return {passed:replaced && lost && recovery.settled,replaced,lost,recovery};
+  },
+  async remount({stage,registrations,enter,returned,replaceList}) {
+    const old=[await replaceList(),await replaceList()];
+    const retired=old.map(node=>registrations.get(node)??{adds:0,removes:0});
+    const current=registrations.get(stage())??{adds:0,removes:0};
+    (await enter()).blur();
+    const recovery=await returned();
+    return {passed:retired.every(item=>item.adds===1 && item.removes===1) &&
+      current.adds===1 && current.removes===0 && recovery.settled,retired,current,recovery};
+  }
+};
+const results=[];
+for(const [name,verify] of Object.entries(cases)) {
+  try {results.push({name,...await fixture(verify)});}
+  catch(error) {results.push({name,passed:false,error:error.message});}
+}
+const result=document.querySelector('#result');
+result.textContent=JSON.stringify(results);
+result.dataset.status=results.every(test=>test.passed)?'passed':'failed';
+</script>
