@@ -1,11 +1,14 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
- * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。已标记的队列空壳整体隐藏，宿主背景模糊和阴影不露出。保留原生队列锚点的几何并移出定制布局的焦点顺序。缺少图集时保留原生图标，自定义键显示文字或符号。
+ * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。队列规则只认 body[data-hl-queue-frame]，不依赖网易云延迟添加的 vinyl-mode。已标记的队列空壳整体隐藏，宿主背景模糊和阴影不露出。保留原生队列锚点的几何并移出定制布局的焦点顺序。缺少图集时保留原生图标，自定义键显示文字或符号。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
  *        已挂载队列的外壳只在列表矩形内接收点击。左栏控件、标题栏和右下胶囊直接可用，点击列表外不关闭队列。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function playbackStyle({ miniIcon, transport, speakers }) {
+  // 队列规则只认 playback-queue.mjs 写入的 data-hl-queue-frame（定制布局已挂载且 pageState 为 opened）。
+  // 网易云在播放页打开 1 秒后、指针离开顶栏 1 秒后才给 body 加 vinyl-mode，依赖它会让第一次队列露出原生白色侧栏。
+  const queueScope = 'body[data-hl-queue-frame]';
   const slider='[class^="VinylPageContainer_"][data-hl-player] .slider-vinyl';
   const miniStyle=miniIcon ? `
     [class^="MiniModeIconBar_"] [title="mini"] svg { visibility:hidden; }
@@ -290,11 +293,11 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     .hl-views .hl-view-lyrics::after {--hl-symbol:10;width:18px;height:18px;}
     .hl-views .hl-view-queue::after {--hl-symbol:11;width:16.5px;height:16.5px;}
     /* 外壳覆盖整窗。只保留列表矩形接收点击：左栏控件、标题栏和右下胶囊直接可用，点击列表外不关闭队列。 */
-    body.vinyl-mode[data-hl-queue-frame]:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) {
+    ${queueScope}:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) {
       -webkit-app-region:initial;
       clip-path:inset(var(--hl-queue-top) calc(100% - var(--hl-queue-left) - var(--hl-queue-width))
         calc(100% - var(--hl-queue-top) - var(--hl-queue-height)) var(--hl-queue-left));}
-    body.vinyl-mode[data-hl-queue-frame]:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) .cmd-sidesheet-inner {
+    ${queueScope}:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) .cmd-sidesheet-inner {
       -webkit-app-region:no-drag;}
     /* 只在标签矩形处让标题栏放行，保留其余区域的拖动与双击。 */
     [data-hl-player][data-hl-view="lyrics"]:not([data-hl-scene="comment"]) .page-header.draggable {
@@ -349,51 +352,51 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     /* 网易云侧栏改放到右栏：透明底、淡入上移，遮罩不拦截点击。几何由 refreshViews 写入 body。
        队列内容挂载后才定位侧栏。队列打开期间的空壳整体隐藏：
        透明底仍会绘制宿主的 160px 背景模糊和阴影，约 100 毫秒的毛玻璃会从右侧滑入。 */
-    body.vinyl-mode[data-hl-queue-frame] .cmd-sidesheet-right[data-hl-queue-shell] > .cmd-sidesheet-inner {
+    ${queueScope} .cmd-sidesheet-right[data-hl-queue-shell] > .cmd-sidesheet-inner {
       visibility:hidden!important;}
-    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-mask {
+    ${queueScope} [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-mask {
       background:transparent!important;pointer-events:none!important;}
-    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner {
+    ${queueScope} [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner {
       left:var(--hl-queue-left)!important;top:var(--hl-queue-top)!important;right:auto!important;bottom:auto!important;
       width:var(--hl-queue-width)!important;height:var(--hl-queue-height)!important;transform:none!important;
       background:transparent!important;box-shadow:none!important;border-radius:18px!important;
       -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
       animation:hl-queue-in .4s cubic-bezier(.32,.72,0,1) .16s both!important;}
     /* 选择器与淡入规则同级，否则淡入动画一直生效，关闭时侧栏突然消失。 */
-    body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner[class*="content_hide"] {
+    ${queueScope} [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner[class*="content_hide"] {
       animation:hl-queue-out .18s ease-in both!important;}
     /* 原侧栏自带 160px 背景模糊，留下硬边矩形。去掉后列表直接叠在网格渐变上，上下缘渐隐。 */
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [data-testid="tid_playlistcontent_scroll"] {
+    ${queueScope} #page_pc_playlist [data-testid="tid_playlistcontent_scroll"] {
       -webkit-mask-image:linear-gradient(to bottom,transparent,#000 16px,#000 calc(100% - 40px),transparent);}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist {background:transparent!important;
+    ${queueScope} #page_pc_playlist {background:transparent!important;
       --colorBlack1:#fff;--colorBlack2:#ffffffe6;--colorBlack3:#fffc;--colorBlack4:#ffffffb3;--colorBlack5:#fff9;
       --colorBlack6:#ffffff80;--colorBlack7:#fff6;--colorBlack8:#ffffff4d;--colorBlack9:#ffffff40;
       --colorBlack10:#ffffff1a;--colorBlack11:#ffffff0f;--colorBlack12:#ffffff08;}
     /* 排版参照 Apple Music 队列：粗体分节标题，右侧红色「清空」；行内只留封面、歌名、歌手。
        去掉音质与 VIP 标签、时长和标题旁的图标。行高由网易云的虚拟列表固定为 64px，只调整行内。 */
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [class^="HeaderWrapper_"] {padding:0 8px!important;height:52px!important;align-items:center;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [class^="HeaderWrapper_"] .left {
+    ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] {padding:0 8px!important;height:52px!important;align-items:center;}
+    ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .left {
       font:700 15px/1.2 system-ui!important;color:#fff!important;display:flex;align-items:baseline;gap:6px;padding:0!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [data-testid="tid_playlist_count"] {position:static!important;transform:none!important;
+    ${queueScope} #page_pc_playlist [data-testid="tid_playlist_count"] {position:static!important;transform:none!important;
       font:500 12px/1 system-ui!important;color:#ffffff73!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [class^="HeaderWrapper_"] .right {gap:14px;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [class^="HeaderWrapper_"] .right button {display:none!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [class^="HeaderWrapper_"] .right [class*="ActionText_"] {
+    ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right {gap:14px;}
+    ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right button {display:none!important;}
+    ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right [class*="ActionText_"] {
       font:500 13px/1 system-ui!important;color:#ffffff8c!important;margin:0!important;cursor:pointer;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [class^="HeaderWrapper_"] .right [data-testid="tid_playlist_clear_btn"] [class*="ActionText_"] {color:#fa2d48!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [class^="HeaderWrapper_"] .right .icon:hover [class*="ActionText_"] {filter:brightness(1.25);}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist :is(.tag,.playing-list-item-duration,.title-flex-wrapper > :not(h4),.alias) {display:none!important;}
+    ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right [data-testid="tid_playlist_clear_btn"] [class*="ActionText_"] {color:#fa2d48!important;}
+    ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right .icon:hover [class*="ActionText_"] {filter:brightness(1.25);}
+    ${queueScope} #page_pc_playlist :is(.tag,.playing-list-item-duration,.title-flex-wrapper > :not(h4),.alias) {display:none!important;}
     /* 悬停时只在封面上显示播放图标：去掉整行高亮与行尾的操作键。 */
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [data-testid="tid_table_viewer_row"],
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist [data-testid="tid_table_viewer_row"] * {background-color:transparent!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .cmd-metacard-extra {display:none!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .cover {width:42px!important;height:42px!important;margin:3px 0;border-radius:5px;overflow:hidden;
+    ${queueScope} #page_pc_playlist [data-testid="tid_table_viewer_row"],
+    ${queueScope} #page_pc_playlist [data-testid="tid_table_viewer_row"] * {background-color:transparent!important;}
+    ${queueScope} #page_pc_playlist .cmd-metacard-extra {display:none!important;}
+    ${queueScope} #page_pc_playlist .cover {width:42px!important;height:42px!important;margin:3px 0;border-radius:5px;overflow:hidden;
       box-shadow:0 1px 3px #0003;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .cover img {width:100%!important;height:100%!important;border-radius:5px!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist h4.title {font:600 13px/1.35 system-ui!important;color:#fff!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .sub-title, body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .artists,
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .artists a {font:400 12px/1.35 system-ui!important;color:#ffffff8c!important;}
-    body.vinyl-mode[data-hl-queue-frame] #page_pc_playlist .title-content-container {width:auto!important;flex:1;min-width:0;}
+    ${queueScope} #page_pc_playlist .cover img {width:100%!important;height:100%!important;border-radius:5px!important;}
+    ${queueScope} #page_pc_playlist h4.title {font:600 13px/1.35 system-ui!important;color:#fff!important;}
+    ${queueScope} #page_pc_playlist .sub-title, ${queueScope} #page_pc_playlist .artists,
+    ${queueScope} #page_pc_playlist .artists a {font:400 12px/1.35 system-ui!important;color:#ffffff8c!important;}
+    ${queueScope} #page_pc_playlist .title-content-container {width:auto!important;flex:1;min-width:0;}
     @keyframes hl-queue-in {from {opacity:0;translate:0 10px;} to {opacity:1;translate:0 0;}}
     @keyframes hl-queue-out {from {opacity:1;} to {opacity:0;}}
     ${transportFallback}

@@ -1,14 +1,14 @@
 /**
  * [INPUT]: host.mjs 提供 React 节点读取。playback.mjs 传入布局状态与全页刷新回调。网易云提供队列按钮、侧栏外壳和 #page_pc_playlist。
- * [OUTPUT]: createPlaybackQueue 开关原生队列，跟踪迟到的挂载与退场，标记唯一新挂载的空壳，写入右栏几何，对齐队列按钮锚点并校正队列气泡。
+ * [OUTPUT]: createPlaybackQueue 开关原生队列，跟踪迟到的挂载与退场。播放页 pageState 为 opened 时才写入 data-hl-queue-frame。点击后 6 秒内持续标记新挂载、无文字且无队列内容的空壳，覆盖首开替换与加载占位。写入右栏几何，对齐队列按钮锚点并校正队列气泡。
  * [POS]: playback.mjs 的队列层。只操作原生侧栏与 body 上的 data-hl-queue-* 状态，样式由 playback-style.mjs 提供。page-modules.mjs 序列化此工厂供页面注入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function createPlaybackQueue(host, refreshAll) {
   const button = '[data-testid="tid_playbar_playlist_btn"]';
-  const emptyShell = '.cmd-sidesheet-right:has(> .cmd-sidesheet-inner[role="dialog"] > .cmd-sidesheet-content:only-child > .cmd-sidesheet-body:only-child:empty)';
+  const shellWatchMs = 6000;
   const frameKeys = ['left','top','width','height'];
-  let request, opening = false, closingSheet, timeout, previousShells, openingShell;
+  let request, opening = false, closingSheet, timeout, previousShells, watchUntil = 0, openingShell;
   const sheet = () => document.getElementById('page_pc_playlist');
   const shown = node => Boolean(node && node !== closingSheet && !node.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
   const isOpen = () => request?.open ?? shown(sheet());
@@ -23,7 +23,7 @@ export function createPlaybackQueue(host, refreshAll) {
   }
   function finish() {
     clearTimeout(timeout);
-    request = closingSheet = previousShells = null;
+    request = closingSheet = null;
     opening = false;
   }
   function sync() {
@@ -36,7 +36,10 @@ export function createPlaybackQueue(host, refreshAll) {
       if (visible) finish();
       else if (!node && !opening) {
         opening = true;
-        previousShells = request.button && new WeakSet(document.querySelectorAll('.cmd-sidesheet-right'));
+        if (request.button) {
+          previousShells = new WeakSet(document.querySelectorAll('.cmd-sidesheet-right'));
+          watchUntil = performance.now() + shellWatchMs;
+        }
         request.button?.click();
       }
     } else if (!node && !opening) finish();
@@ -51,23 +54,33 @@ export function createPlaybackQueue(host, refreshAll) {
   }
 
   // ============ 空壳标记 ============
+  // 点击后网易云先挂出外壳，内容晚到。首开时外壳会被替换，壳内也会先放无文字的加载占位。
+  // 观察期内持续寻找：点击后新出现、没有文字也没有队列内容的右侧栏即为空壳。带文字的侧栏属于其他功能。
+  const pendingShell = shell => !shell.querySelector('#page_pc_playlist') && !shell.textContent.trim();
   function clearShell() {
     openingShell?.removeAttribute('data-hl-queue-shell');
     openingShell = null;
   }
+  function stopWatching() {
+    previousShells = null;
+    watchUntil = 0;
+  }
   function observe(records, original) {
-    if (openingShell && (!openingShell.isConnected || !openingShell.matches(emptyShell) || original)) clearShell();
-    if (!opening || !previousShells || openingShell || !records.some(record => record.type === 'childList')) return;
-    const next = [...document.querySelectorAll(emptyShell)].filter(shell => !previousShells.has(shell));
+    if (openingShell && (!openingShell.isConnected || !pendingShell(openingShell) || original)) clearShell();
+    if (!previousShells) return;
+    if (original || shown(sheet()) || performance.now() > watchUntil) { stopWatching(); return; }
+    if (openingShell || !records.some(record => record.type === 'childList')) return;
+    const next = [...document.querySelectorAll('.cmd-sidesheet-right')].filter(shell => !previousShells.has(shell) && pendingShell(shell));
     if (next.length === 1) { openingShell = next[0]; openingShell.setAttribute('data-hl-queue-shell', ''); }
-    if (next.length) previousShells = null;
   }
 
   // ============ 几何 ============
   function placeFrame(state) {
     // 侧栏挂在 body 下。按右栏（标签与歌词）实际矩形写入几何，宽窄布局通用。
     const column = state.page?.querySelector('[data-hl-layout] [class^="TrackDisplayContainer_"]');
-    const visible = state.page?.dataset.hlPlayer && column?.offsetWidth;
+    // pageState 是网易云自己的播放页状态。缺少该字段的宿主按已打开处理。
+    const pageState = state.store?.getState()['page:vinylPage']?.pageState;
+    const visible = state.page?.dataset.hlPlayer && column?.offsetWidth && (!pageState || pageState === 'opened');
     document.body.toggleAttribute('data-hl-queue-frame', Boolean(visible));
     if (!visible) return;
     const r = column.getBoundingClientRect(), inset = state.views.group.getBoundingClientRect();
@@ -129,6 +142,7 @@ export function createPlaybackQueue(host, refreshAll) {
   // 切回原版时清空请求、空壳标记与右栏几何，原生侧栏按宿主样式展示。
   function reset() {
     finish();
+    stopWatching();
     clearShell();
     document.body.removeAttribute('data-hl-queue-frame');
     for (const key of frameKeys) document.body.style.removeProperty('--hl-queue-' + key);

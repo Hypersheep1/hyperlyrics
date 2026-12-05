@@ -330,7 +330,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     function choose(mode){store.dispatch({type:host.mode,payload:{playingMode:mode,HeartBeatFlage:false}});}
     shuffle.onclick=()=>choose(current()==='playRandom'?'playOrder':'playRandom');
     repeat.onclick=()=>choose(({playCycle:'playOneCycle',playOneCycle:'playOrder'})[current()]||'playCycle');
-    let last,lastTips;
+    let last,lastTips,lastPageState;
     function refresh() {
       const hidden=store.getState()['page:vinylPage']?.externalBarHidden;
       if(hidden!==true) restoringBars.delete(store);
@@ -354,6 +354,8 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       }
       lastTips=tips;
       const scene=snapshot['page:vinylPage'];
+      // 播放页开合时立即重算队列作用域，不等巡检。
+      if(scene?.pageState!==lastPageState) { lastPageState=scene?.pageState; if(state.views) refreshViews(state); }
       state.pageMotion?.refresh(scene);
       const view=scene?.classicModeTab==='comment' || scene?.wheeling ? 'comment' : 'song';
       if(scene && page.dataset.hlScene!==view) page.dataset.hlScene=view;

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 回环运行器提供正式注入源码。假宿主提供先挂载的队列外壳和迟到内容。
-  [OUTPUT]: 逐帧检查空壳是否可见。宿主外壳带底色、背景模糊和阴影，任一项露出都算闪帧。验证慢挂载取消、其他侧栏及原版对照。
+  [OUTPUT]: 逐帧检查空壳是否可见。宿主外壳带底色、背景模糊和阴影，任一项露出都算闪帧。覆盖首开时空壳被替换、壳内先放加载占位、播放页打开 1 秒内宿主尚未加 vinyl-mode、慢挂载取消、其他侧栏及原版对照。
   [POS]: 使用浏览器实际样式和几何，在离线页面通过定制视图键触发宿主队列。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -33,7 +33,7 @@ const page=query('main');
 const paint=()=>new Promise(requestAnimationFrame);
 const check=(ok,message)=>{if(!ok) throw Error(message);};
 const cases={};
-let opens=0,closes=0,delay=220,wrapper,panel;
+let opens=0,closes=0,delay=220,variant='normal',wrapper,panel;
 function sheet(label) {
   const shell=document.createElement('div');
   shell.className='SideSheetWrapper_fixture';
@@ -43,13 +43,19 @@ function sheet(label) {
   document.body.append(shell);
   return shell;
 }
+// replaced：首个空壳 40 毫秒后被新壳替换。placeholder：壳内先放无文字的加载占位。
+function mountShell() {
+  wrapper=sheet('');
+  panel=wrapper.querySelector('.cmd-sidesheet-inner');
+  if(variant==='placeholder') panel.querySelector('.cmd-sidesheet-body').innerHTML='<div class="cmd-loading"><i></i></div>';
+}
 function nativeOpen() {
   opens++;
   setTimeout(()=>{
-    wrapper=sheet('');
-    panel=wrapper.querySelector('.cmd-sidesheet-inner');
-    const target=wrapper;
+    mountShell();
+    if(variant==='replaced') setTimeout(()=>{wrapper.remove();mountShell();},40);
     setTimeout(()=>{
+      const target=wrapper;
       const content=document.createElement('div');
       content.id='page_pc_playlist';
       content.textContent='队列内容';
@@ -59,7 +65,7 @@ function nativeOpen() {
         setTimeout(()=>target.remove(),190);
       };
       content.__reactFiberTest={memoizedProps:{onCancel:close,onClose:close}};
-      target.querySelector('.cmd-sidesheet-body').append(content);
+      target.querySelector('.cmd-sidesheet-body').replaceChildren(content);
     },delay);
   },18);
 }
@@ -75,14 +81,14 @@ async function until(predicate,ms=1200) {
   while(!predicate() && performance.now()<deadline) await paint();
   return Boolean(predicate());
 }
-async function record(name,root) {
+async function record(name) {
   const frames=[];
   const deadline=performance.now()+delay+500;
   do {
     await paint();
     frames.push(sample());
-  } while(!root.querySelector('#page_pc_playlist') && performance.now()<deadline);
-  check(root.querySelector('#page_pc_playlist'),name+' 假宿主未挂载内容');
+  } while(!wrapper.querySelector('#page_pc_playlist') && performance.now()<deadline);
+  check(wrapper.querySelector('#page_pc_playlist'),name+' 假宿主未挂载内容');
   const empty=frames.filter(frame=>frame.phase==='shell');
   check(empty.length>=2,name+' 未采到内容缺席的逐帧外壳');
   // 空壳透明底仍会绘制背景模糊与阴影。可见即闪帧。
@@ -113,19 +119,33 @@ try {
   const nativeColor='rgba(255, 255, 255, 0.8)';
   check([existingEmpty,laterPanel].every(node=>node.offsetWidth===170 && getComputedStyle(node).backgroundColor===nativeColor),
     '等待期间修改了原有空侧栏或同时挂载的独立侧栏');
-  const normalFlash=await record('normal',wrapper);
+  const normalFlash=await record('normal');
   check(await until(()=>Number(getComputedStyle(panel).opacity)>.9),'已挂载队列没有显示');
   check(getComputedStyle(panel).backgroundColor==='rgba(0, 0, 0, 0)','队列接管后仍绘制壳的宿主背景');
   check(otherStyle()===initial,'已打开队列修改了其他侧栏');
   queue.click();
   check(await until(()=>!wrapper.isConnected),'原生队列未关闭');
 
+  const firstOpen={};
+  // 宿主在播放页打开 1 秒后、指针离开顶栏 1 秒后才给 body 加 vinyl-mode。定制队列不能依赖它。
+  for(const name of ['replaced','placeholder','entering']) {
+    variant=name;
+    document.body.classList.toggle('vinyl-mode',name!=='entering');
+    queue.click();
+    check(await until(()=>wrapper?.isConnected && wrapper.querySelector('.cmd-sidesheet-body')),name+' 未出现原生空壳');
+    firstOpen[name]=await record(name);
+    queue.click();
+    check(await until(()=>!wrapper.isConnected),name+' 原生队列未关闭');
+  }
+  variant='normal';
+  document.body.classList.add('vinyl-mode');
+  const base=[opens,closes];
   delay=1800;
   queue.click();
   queue.click();
   check(await until(()=>wrapper?.isConnected),'慢挂载未出现原生空壳');
-  const slowFlash=await record('cancelled',wrapper);
-  check(await until(()=>!wrapper.isConnected) && opens===2 && closes===2 && page.dataset.hlView==='lyrics',
+  const slowFlash=await record('cancelled');
+  check(await until(()=>!wrapper.isConnected) && opens===base[0]+1 && closes===base[1]+1 && page.dataset.hlView==='lyrics',
     '慢挂载关闭后最终状态错误或重发原生动作');
 
   const select=query('.hl-layout-select');
@@ -134,9 +154,10 @@ try {
   check(await until(()=>wrapper?.isConnected),'原版往返未出现原生空壳');
   select.value='original';select.onchange();
   check(!wrapper.querySelector('[data-hl-queue-shell]'),'原版残留空壳标记');
-  const originalFlash=await record('original',wrapper);
+  const originalFlash=await record('original');
   check(originalFlash>0 && otherStyle()===initial,'原版没有保留宿主侧栏展示');
-  check(!normalFlash && !slowFlash,'定制队列空壳闪帧：普通 '+normalFlash+'，慢挂载取消 '+slowFlash);
+  check(!normalFlash && !slowFlash && !firstOpen.replaced && !firstOpen.placeholder && !firstOpen.entering,
+    '定制队列空壳闪帧：普通 '+normalFlash+'，慢挂载取消 '+slowFlash+'，空壳替换 '+firstOpen.replaced+'，加载占位 '+firstOpen.placeholder+'，无 vinyl-mode '+firstOpen.entering);
   result.dataset.status='passed';
   result.textContent=JSON.stringify({cases,opens,closes});
 } catch(error) {
