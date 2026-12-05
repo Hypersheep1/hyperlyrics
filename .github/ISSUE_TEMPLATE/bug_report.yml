@@ -1,0 +1,63 @@
+# [POS]: 问题反馈表单。字段与 README「反馈问题」一节一致，改动时两处同步。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+name: 问题反馈
+description: 显示异常、功能失效、安装或更新失败
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先看 README 的[已知问题](https://github.com/Hypersheep1/melolyrics#已知问题)。升级后仍显示旧界面时，先用 ⌘Q 退出网易云再重新打开。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 看到了什么，预期是什么。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开播放页
+        2. 点右下角的队列键
+        3. ……
+    validations:
+      required: true
+  - type: input
+    id: melolyrics
+    attributes:
+      label: MeloLyrics 版本
+      description: 播放页「更多」菜单底部显示当前版本。
+      placeholder: 1.1.0
+    validations:
+      required: true
+  - type: input
+    id: netease
+    attributes:
+      label: 网易云音乐版本
+      description: 在「应用程序」中选中网易云音乐，按 ⌘I 查看。
+      placeholder: 3.1.12
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS 版本和芯片
+      description: 苹果菜单 ›「关于本机」。
+      placeholder: macOS 15.5，Apple M2
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 日志的最后 20 行
+      description: |
+        在终端运行 `tail -n 20 ~/Library/Logs/MeloLyrics/watch.log | pbcopy`，日志会复制到剪贴板。粘贴前可以删去其中的用户名。
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图或录屏
+      description: 动效问题请附录屏。可以直接拖入文件。

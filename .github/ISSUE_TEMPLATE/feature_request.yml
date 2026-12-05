@@ -1,0 +1,20 @@
+# [POS]: 功能建议表单。只收集使用场景与期望效果，实现方式留给讨论。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+name: 功能建议
+description: 新功能或现有功能的改进
+labels: [enhancement]
+body:
+  - type: textarea
+    id: scene
+    attributes:
+      label: 使用场景
+      description: 你在做什么时遇到了不便。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望效果
+      description: 希望它怎样表现。有参考截图或其他应用的例子可以附上。
+    validations:
+      required: true

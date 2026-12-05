@@ -25,4 +25,9 @@ LICENSE - GNU GPL 第 3 版全文。README 指定 GPL-3.0-only，发布包附带
 README.md - 介绍更名、播放页、安装准备、一键与手动安装、隔离标记排障、自动与手动升级、Dock 入口、卸载、改动的文件、调试端口、网络与隐私、日志、已知问题、反馈方式与使用须知。截图使用 GitHub 附件地址。下载链接和示例路径写有版本号，发布新版时与 Info.plist 同步。
 playback-preview.png - 旧版宽窗播放页实机截图，仅作存档。README 与发布包都不使用；放回发布包会让 ZIP 增大约五倍。
 .gitignore - 排除构建产物、解压后的应用与 Finder 目录元数据。
+CONTRIBUTING.md - 贡献指南。开发环境、项目约定、测试命令与 PR 要求。改动测试入口或约定时同步此文件。
+CODE_OF_CONDUCT.md - 行为准则，改编自 Contributor Covenant 2.1。举报走 GitHub「Report content」，不公开维护者邮箱。
+SECURITY.md - 安全策略。只修复最新版本。漏洞经 GitHub 私密漏洞报告提交。列出调试端口、自动更新与安装脚本三条安全边界。
+.github/ISSUE_TEMPLATE/ - 问题反馈与功能建议表单，关闭空白 Issue。问题反馈字段与 README「反馈问题」一节同步。
+.github/pull_request_template.md - PR 描述模板。检查项与 CONTRIBUTING.md 同步。
 </config>
