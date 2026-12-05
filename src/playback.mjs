@@ -1,7 +1,7 @@
 /**
  * [INPUT]: host.mjs 提供宿主适配表。playback-style.mjs 提供 CSS。封面工厂同步图片与动画。网易云播放详情提供封面、分页位移、原生喜欢按钮与队列按钮。播放器提供译文、翻译设置、音量与播放状态。
  * [OUTPUT]: 菜单连接就绪时重置未完成的请求。 导出 installPlayback。封面响应切歌和暂停。播放栏随歌曲页的当前分页层移动，星标和音量与网易云同步。巡检回读宿主音量并补回缺失的模式按钮。
- *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择。迟到的侧栏先遵守关闭意图。请求期间标记唯一新挂载的空壳。队列气泡指向队列键。极矮窗口压缩队列高度至零。
+ *           窗口按钮对齐 macOS 26 位置。右下翻译键读写网易云歌词翻译设置。视图键在侧栏挂载和退场期间保持最后选择。迟到的侧栏先遵守关闭意图。请求期间标记唯一新挂载的空壳。队列气泡指向队列键。极矮窗口压缩队列高度至零。队列外壳放行宿主标题栏。
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
  *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
@@ -25,7 +25,6 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
   }
   const layoutSelector = host.layout;
   const queueButton = '[data-testid="tid_playbar_playlist_btn"]';
-  const emptyQueueShell = '.cmd-sidesheet-right:has(> .cmd-sidesheet-inner[role="dialog"] > .cmd-sidesheet-content:only-child > .cmd-sidesheet-body:only-child:empty)';
   const style = document.createElement('style');
   style.id = 'hl-playback-style';
   style.dataset.controlsVersion = controlsVersion;
@@ -375,7 +374,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     middle.toggleAttribute('data-hl-modes',true);
     state.unsubscribe=store.subscribe(refresh);refresh();
   }
-  // ============ 玻璃视图键 ============
+  const emptyQueueShell = '.cmd-sidesheet-right:has(> .cmd-sidesheet-inner[role="dialog"] > .cmd-sidesheet-content:only-child > .cmd-sidesheet-body:only-child:empty)';
   let queueRequest,openingQueue=false,closingSheet,queueTimeout,previousShells,openingShell;
   const queueSheet=()=>document.getElementById('page_pc_playlist');
   const shownQueue=sheet=>Boolean(sheet && sheet!==closingSheet && !sheet.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
@@ -454,7 +453,8 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     if(!shown) return;
     const r=column.getBoundingClientRect(),inset=state.views.group.getBoundingClientRect();
     const bottom=Math.min(r.bottom,inset.top-12);
-    for(const [key,value] of [['left',r.left],['top',r.top],['width',r.width],['height',Math.max(0,bottom-r.top)]]) {
+    const dragBottom=Math.max(0,Math.min(r.top,state.page.querySelector('.page-header.draggable')?.getBoundingClientRect().bottom??0));
+    for(const [key,value] of [['left',r.left],['top',r.top],['width',r.width],['height',Math.max(0,bottom-r.top)],['drag-bottom',dragBottom]]) {
       const text=Math.round(value)+'px';
       if(document.body.style.getPropertyValue('--hl-queue-'+key)!==text) document.body.style.setProperty('--hl-queue-'+key,text);
     }
@@ -708,7 +708,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
         if(preferred==='original') {
           finishQueueRequest();openingShell?.removeAttribute('data-hl-queue-shell');openingShell=null;
           document.body.removeAttribute('data-hl-queue-frame');
-          for(const key of ['left','top','width','height']) document.body.style.removeProperty('--hl-queue-'+key);
+          for(const key of ['left','top','width','height','drag-bottom']) document.body.style.removeProperty('--hl-queue-'+key);
         }
         for (const element of mounts.keys()) if(element.isConnected) mount(element);
       };
