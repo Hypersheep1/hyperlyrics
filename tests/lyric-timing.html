@@ -11,8 +11,8 @@
 <pre id="result">正在检查歌词时间…</pre>
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
-import { lyricMotionSource } from '../src/lyric-motion.mjs';
 import { createWordEmphasis } from '../src/word-emphasis.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
 
 const results=[];
 async function test(id, expected, run) {
@@ -62,7 +62,7 @@ async function fixture({lines, yrc=[], at=5, step='any', precise=true, unmeasura
       const draw=createWords(...args);
       return (...frame)=>{onPaint();draw(...frame);};
     } : createWords;
-    win.Function('location','fetch','host','words','('+lyricMotionSource+')(words,host)')(
+    win.Function('location','fetch','host','words',lyricMotionCall('words'))(
       {protocol:'orpheus:'},response,createHostAdapter(),words);
     const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
     async function update() {

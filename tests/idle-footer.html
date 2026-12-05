@@ -13,9 +13,8 @@
 <pre id="result">正在验证闲置隐藏与页脚重建…</pre>
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
-import { installPlayback } from '../src/playback.mjs';
-import { createPlaybackArtwork } from '../src/playback-artwork.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
+import { hostSource, playbackCall } from '../src/page-modules.mjs';
 
 const host = createHostAdapter();
 const atlas = 'data:image/svg+xml,' + encodeURIComponent(
@@ -236,8 +235,8 @@ async function verify(name, options, eligible, view) {
     const {page, footer, scene, updates, commits} = fake;
     if (options.shared) fake.sharedPage();
     win.Function('location', 'localStorage', 'css', `
-      const host = (${createHostAdapter})();
-      (${installPlayback})(css, host, ${createPlaybackArtwork});
+      const host = ${hostSource};
+      ${playbackCall()}
     `)({protocol: 'orpheus:'}, {getItem: () => null, setItem() {}}, css);
     await settle();
     if (view === 'queue') query('.hl-view-queue').click();

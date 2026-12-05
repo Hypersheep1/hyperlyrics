@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 播放布局提供当前封面，宿主页脚提供曲目标识，播放状态提供暂停与恢复。
  * [OUTPUT]: createPlaybackArtwork 同步控件封面、高清请求和封面动画。缺图或解码失败时清除图片，忽略迟到的旧请求。当前高清图解码失败后至多重试一次。
- * [POS]: playback.mjs 在布局内创建封面实例。apply-fonts.mjs 序列化此工厂供页面注入。
+ * [POS]: playback.mjs 在布局内创建封面实例。page-modules.mjs 序列化此工厂供页面注入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function createPlaybackArtwork(art,layout,page,host) {

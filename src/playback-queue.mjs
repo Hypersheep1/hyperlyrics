@@ -1,0 +1,139 @@
+/**
+ * [INPUT]: host.mjs 提供 React 节点读取。playback.mjs 传入布局状态与全页刷新回调。网易云提供队列按钮、侧栏外壳和 #page_pc_playlist。
+ * [OUTPUT]: createPlaybackQueue 开关原生队列，跟踪迟到的挂载与退场，标记唯一新挂载的空壳，写入右栏几何，对齐队列按钮锚点并校正队列气泡。
+ * [POS]: playback.mjs 的队列层。只操作原生侧栏与 body 上的 data-hl-queue-* 状态，样式由 playback-style.mjs 提供。page-modules.mjs 序列化此工厂供页面注入。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+export function createPlaybackQueue(host, refreshAll) {
+  const button = '[data-testid="tid_playbar_playlist_btn"]';
+  const emptyShell = '.cmd-sidesheet-right:has(> .cmd-sidesheet-inner[role="dialog"] > .cmd-sidesheet-content:only-child > .cmd-sidesheet-body:only-child:empty)';
+  const frameKeys = ['left','top','width','height'];
+  let request, opening = false, closingSheet, timeout, previousShells, openingShell;
+  const sheet = () => document.getElementById('page_pc_playlist');
+  const shown = node => Boolean(node && node !== closingSheet && !node.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
+  const isOpen = () => request?.open ?? shown(sheet());
+
+  // ============ 开关请求 ============
+  function closeSheet(node) {
+    for (let f = host.fiber(node); f; f = f.return) {
+      const props = f.memoizedProps;
+      if (typeof props?.onCancel === 'function' && typeof props.onClose === 'function') { props.onCancel(); return true; }
+    }
+    return false;
+  }
+  function finish() {
+    clearTimeout(timeout);
+    request = closingSheet = previousShells = null;
+    opening = false;
+  }
+  function sync() {
+    if (!request) return;
+    const node = sheet(), visible = shown(node);
+    if (node) opening = false;
+    else closingSheet = null;
+    // 侧栏挂载和退场均晚于点击。旧节点不能改写选中圆的目标。
+    if (request.open) {
+      if (visible) finish();
+      else if (!node && !opening) {
+        opening = true;
+        previousShells = request.button && new WeakSet(document.querySelectorAll('.cmd-sidesheet-right'));
+        request.button?.click();
+      }
+    } else if (!node && !opening) finish();
+    else if (visible && closeSheet(node)) closingSheet = node;
+  }
+  function requestOpen(state, open) {
+    const native = state.page?.querySelector('.page-footer ' + button) || document.querySelector(button);
+    request = { open, button: native };
+    clearTimeout(timeout);
+    // 宿主仍在打开时，给明确的关闭意图更长的等候时间。超时不重发。
+    timeout = setTimeout(() => { finish(); refreshAll(); }, !open && opening ? 6000 : 1500);
+  }
+
+  // ============ 空壳标记 ============
+  function clearShell() {
+    openingShell?.removeAttribute('data-hl-queue-shell');
+    openingShell = null;
+  }
+  function observe(records, original) {
+    if (openingShell && (!openingShell.isConnected || !openingShell.matches(emptyShell) || original)) clearShell();
+    if (!opening || !previousShells || openingShell || !records.some(record => record.type === 'childList')) return;
+    const next = [...document.querySelectorAll(emptyShell)].filter(shell => !previousShells.has(shell));
+    if (next.length === 1) { openingShell = next[0]; openingShell.setAttribute('data-hl-queue-shell', ''); }
+    if (next.length) previousShells = null;
+  }
+
+  // ============ 几何 ============
+  function placeFrame(state) {
+    // 侧栏挂在 body 下。按右栏（标签与歌词）实际矩形写入几何，宽窄布局通用。
+    const column = state.page?.querySelector('[data-hl-layout] [class^="TrackDisplayContainer_"]');
+    const visible = state.page?.dataset.hlPlayer && column?.offsetWidth;
+    document.body.toggleAttribute('data-hl-queue-frame', Boolean(visible));
+    if (!visible) return;
+    const r = column.getBoundingClientRect(), inset = state.views.group.getBoundingClientRect();
+    const bottom = Math.min(r.bottom, inset.top - 12);
+    for (const [key, value] of [['left', r.left], ['top', r.top], ['width', r.width], ['height', Math.max(0, bottom - r.top)]]) {
+      const text = Math.round(value) + 'px';
+      if (document.body.style.getPropertyValue('--hl-queue-' + key) !== text) document.body.style.setProperty('--hl-queue-' + key, text);
+    }
+  }
+  const anchorOf = state => state.page?.querySelector('.page-footer .middle[data-hl-modes] > ' + button);
+  function restoreAnchor(state) {
+    const saved = state.anchor;
+    if (!saved) return;
+    const style = saved.node.style;
+    if (style.translate === saved.applied && style.getPropertyPriority('translate') === saved.priority) {
+      if (saved.value) style.setProperty('translate', saved.value, saved.priority);
+      else style.removeProperty('translate');
+    }
+    state.anchor = null;
+  }
+  function alignAnchor(state) {
+    // 页脚与页面容器都带变换，fixed 的参照随之改变。按实测差值平移，不依赖参照系。
+    const anchor = anchorOf(state), target = state.views?.queue;
+    if (state.anchor?.node !== anchor) restoreAnchor(state);
+    if (!anchor || !target?.isConnected || !target.offsetWidth) return;
+    const style = anchor.style, priority = style.getPropertyPriority('translate');
+    if (state.anchor?.applied !== style.translate || state.anchor?.priority !== priority) {
+      state.anchor = { node: anchor, value: style.translate, priority };
+      style.setProperty('translate', 'none', priority);
+    }
+    const saved = state.anchor;
+    const [x, y] = [...(saved.applied || '').split(' ').map(v => parseFloat(v) || 0), 0, 0];
+    const a = anchor.getBoundingClientRect(), t = target.getBoundingClientRect();
+    if (!saved.applied || Math.abs(t.left - a.left) > .5 || Math.abs(t.top - a.top) > .5) {
+      style.setProperty('translate', (x + t.left - a.left) + 'px ' + (y + t.top - a.top) + 'px', priority);
+      saved.applied = style.translate;
+    }
+  }
+  function placeBubble(state) {
+    // 原生气泡按 topLeft 弹出，右侧溢出时错翻到下方。改为 topRight，箭头指向队列键。
+    const anchor = anchorOf(state), target = state.views?.queue;
+    if (!anchor || !target?.offsetWidth) return;
+    const a = anchor.getBoundingClientRect(), t = target.getBoundingClientRect();
+    for (const portal of document.querySelectorAll('[class*="TooltipWrapper_"]')) {
+      const bubble = portal.querySelector(':scope > [x-placement]');
+      // 已校正的气泡左缘远离锚点。网易云重新定位时会回到锚点，此处再次校正。
+      if (!bubble || Math.abs(parseFloat(portal.style.left) - a.left) > 4) continue;
+      // 弹出动画带缩放。offset 尺寸不受变换影响，尚未排版时下一帧再试。
+      const width = bubble.offsetWidth, height = bubble.offsetHeight;
+      if (!width) continue;
+      portal.style.left = (t.right - width) + 'px';
+      portal.style.top = (t.top - height - 18) + 'px';
+      portal.style.transform = 'none';
+      bubble.setAttribute('x-placement', 'topRight');
+      bubble.style.transformOrigin = '100% 100%';
+    }
+  }
+
+  // 切回原版时清空请求、空壳标记与右栏几何，原生侧栏按宿主样式展示。
+  function reset() {
+    finish();
+    clearShell();
+    document.body.removeAttribute('data-hl-queue-frame');
+    for (const key of frameKeys) document.body.style.removeProperty('--hl-queue-' + key);
+  }
+
+  return { button, isOpen, request: requestOpen, sync, observe, place(state) { placeFrame(state); alignAnchor(state); },
+    restoreAnchor, placeBubble, reset };
+}

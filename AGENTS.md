@@ -4,6 +4,10 @@
 
 网易云 3.1.12 的网页内核是 Chromium 116，测试用的系统 Chrome 远比它新。注入的页面代码与样式只用 Chromium 116 支持的写法。例如 background-clip:text 必须同时写 -webkit- 前缀，未加前缀的写法到 Chromium 120 才支持。tests/host-compat.test.mjs 检查这一条。
 
+页面模块以 fn.toString() 注入，函数体内不能引用模块外的变量。依赖一律作为参数传入，由 src/page-modules.mjs 统一生成注入调用。正式注入与浏览器夹具都用它，不要在夹具里手写序列化。
+
+single-dock 解析 `launchctl print` 的文本输出判断登录项状态。该输出没有稳定格式承诺。系统升级后 health 或 Install 报登录项状态未知时，先核对这段解析。
+
 macOS 14+ · AppKit · WebGL · LaunchServices · launchd · Node.js 22+ · Chromium DevTools Protocol
 
 <directory>

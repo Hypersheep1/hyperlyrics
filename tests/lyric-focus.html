@@ -11,7 +11,7 @@
 <pre id="result">正在检查歌词焦点…</pre>
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
-import { lyricMotionSource } from '../src/lyric-motion.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
 
 function check(condition, message) {
   if(!condition) throw Error(message);
@@ -58,7 +58,7 @@ async function fixture(verify) {
     doc.addEventListener('focusout',event=>events.push({
       from:event.target, to:event.relatedTarget, time:win.performance.now()
     }));
-    win.Function('location','host','('+lyricMotionSource+')(null,host)')({protocol:'orpheus:'},createHostAdapter());
+    win.Function('location','host',lyricMotionCall('null'))({protocol:'orpheus:'},createHostAdapter());
 
     const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
     async function until(test, timeout=2500) {

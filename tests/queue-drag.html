@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 正式播放样式与合成宿主的拖窗标题栏、队列侧栏及播放控件。
-  [OUTPUT]: 对照队列开关与原版的拖窗声明、实际命中链、按钮和滚动区域。
+  [OUTPUT]: 对照队列开关与原版的拖窗声明、实际命中链、按钮和滚动区域。队列打开时左栏播放键和空白处直接命中页面，不触发侧栏关闭。
   [POS]: 在回环页面检查浏览器的样式与点命中。窗口移动由独立真机验证。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -67,7 +67,7 @@ records.closedPlay=button('#play-probe');
 document.body.classList.add('vinyl-mode');
 document.body.dataset.hlQueueFrame='';
 page.dataset.hlView='queue';
-for(const [name,value] of Object.entries({left:innerWidth*.51,top:72,width:innerWidth*.43,height:innerHeight-135,'drag-bottom':56})) {
+for(const [name,value] of Object.entries({left:innerWidth*.51,top:72,width:innerWidth*.43,height:innerHeight-135})) {
   document.body.style.setProperty('--hl-queue-'+name,Math.round(value)+'px');
 }
 const wrapper=document.createElement('div');
@@ -113,8 +113,8 @@ const passed=draggable(records.closed) && draggable(records.open.points) &&
   interactive.shell.join()==='none,auto' && interactive.panel.join()==='no-drag,auto' && interactive.title.queue && !interactive.title.header &&
   buttons.every(button=>button.hit && button.presses===1) &&
   interactive.window.region==='no-drag' && records.closedPlay.hit && records.closedPlay.presses===1 &&
-  !interactive.play.hit && interactive.play.presses===0 && interactive.closeRequests===2 &&
-  interactive.blank.chain[0].includes('cmd-sidesheet') &&
+  interactive.play.hit && interactive.play.presses===1 && interactive.closeRequests===0 &&
+  !interactive.blank.chain[0].includes('cmd-sidesheet') &&
   interactive.scroll.hit && interactive.scroll.top===120 && interactive.scroll.wheels===1 &&
   records.original.shell.join()==='no-drag,auto' && ['none','no-drag'].includes(records.original.panel[0]) && records.original.panel[1]==='auto' && records.original.panel[2]===320 &&
   records.original.points.every(point=>point.chain[0].includes('cmd-sidesheet'));

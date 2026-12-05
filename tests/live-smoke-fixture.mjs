@@ -130,7 +130,7 @@ const progressFixture = `<!doctype html><meta charset="utf-8">
     position: relative; inset: auto; width: 320px; margin: 90px;
   }
   .slider-vinyl { position: relative; width: 320px; }
-  .slider-vinyl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; z-index: 1; }
+  .slider-vinyl input { position: absolute; width: 0; height: 0; margin: 0; padding: 0; opacity: 0; }
   .unpainted .track::before { background: none !important; }
   .overlay { position: absolute; inset: -8px; z-index: 2; pointer-events: auto; }
 </style>
@@ -151,11 +151,8 @@ async function exerciseProgress(session) {
     transparentRail: "rail.style.opacity='0'",
     hiddenTrack: "track.style.visibility='hidden'",
     unpaintedTrack: "rail.classList.add('unpainted'); track.style.setProperty('background','transparent','important')",
-    missingInput: "input.remove()",
-    hiddenInput: "input.style.display='none'",
-    disabledInput: "input.disabled=true",
-    passiveInput: "input.style.pointerEvents='none'",
-    blockedInput: "overlay.hidden=false",
+    passiveRail: "rail.style.pointerEvents='none'",
+    blockedRail: "overlay.hidden=false",
   };
   const result = {};
   for (const [name, change] of Object.entries(variants)) {
@@ -181,16 +178,14 @@ async function exerciseProgress(session) {
   }
   await writeFile(join(evidence, 'progress.json'), JSON.stringify(result, null, 2) + '\n');
   assert.equal(result.healthy.track.visible, true, '透明输入不能使绘制轨道失败');
-  assert.equal(result.healthy.input.opacity, '0');
-  assert.equal(result.healthy.input.hit, true);
+  assert.equal(result.healthy.hit.hit, true, '0×0 输入不能使滑块容器的命中失败');
   for (const name of ['missingTrack', 'hiddenRail', 'transparentRail', 'hiddenTrack', 'unpaintedTrack']) {
     assert.equal(result[name].track.visible, false, name);
   }
-  for (const name of ['missingInput', 'hiddenInput', 'transparentRail', 'passiveInput', 'blockedInput']) {
-    assert.equal(result[name].input.hit ?? false, false, name);
+  for (const name of ['hiddenRail', 'transparentRail', 'passiveRail', 'blockedRail']) {
+    assert.equal(result[name].hit.hit ?? false, false, name);
   }
-  assert.equal(result.disabledInput.input.enabled, false);
-  assert(result.blockedInput.input.blockers.some(item => item.tag === 'div' && item.classes.includes('overlay') &&
+  assert(result.blockedRail.hit.blockers.some(item => item.tag === 'div' && item.classes.includes('overlay') &&
     item.pointerEvents === 'auto'));
   assert(!JSON.stringify(result).includes('不得出现在巡检输出中的文本'));
 }
@@ -311,7 +306,7 @@ async function exercise(variant) {
         assert.equal(cell.status, 'failed');
         assert.equal(cell.observed.externalBarHidden, true);
         assert.equal(cell.restored.page.externalBarHidden, false);
-        for (const name of ['play', 'progress-track', 'progress-input', 'volume']) {
+        for (const name of ['play', 'progress-track', 'progress-hit', 'volume']) {
           assert(cell.checks.some(check => check.name === name && check.status === 'failed'));
         }
       }

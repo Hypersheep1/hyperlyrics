@@ -1,21 +1,15 @@
 /**
- * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。包内提供播放页脚本与样式。lyric-motion.mjs 提供含样式的歌词安装源码。render-symbols 从系统生成控件图标。
+ * [INPUT]: 手动启动入口或监听器提供启动请求。官方客户端提供本机 CEF 端口。page-modules.mjs 提供页面模块的注入调用与失败上报。playback-style.mjs 提供播放页样式。render-symbols 从系统生成控件图标。
  *           核对两种已知目录拼写与包标识。跳过缺少 bundleURL 的进程记录。官方客户端的目录和主程序先还原成磁盘上的大小写，再与 ps、LaunchServices 的路径比较。
  * [OUTPUT]: 按模块注入字体和播放页。失败模块写入带时间的日志。首次接管成功后，后续目标的接管错误按目标限报。分别报告发现及首次接管成功的 PID。成功接管重开会话时附带启动时间。officialPaths 还原路径，findOfficialPaths 核对候选包身份。
  *           经 glass-bridge.mjs 把播放页的「更多」请求交给 AppKit 菜单。经 update-bridge.mjs 推送版本状态，转交检查请求。
  *           可见时分批检查 CSSOM 内的字体声明。以 CSSOM 读取现有及新增节点的内联字体。保留以 dolphin 或 dolphin-s 开头的图标字体栈。逐模块记录页内 JS 来源。样式节点记录实际写入的 CSS 来源。
- *           播放控件接收独立的封面工厂。先装入播放控件和歌词，再启用依赖播放时钟的背景。
+ *           先装入播放控件和歌词，再启用依赖播放时钟的背景。模块异常统一经 reportPageFailure 上报。
  * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。注入前的连接超时可限时重试。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHostAdapter } from './host.mjs';
-import { createWordEmphasis } from './word-emphasis.mjs';
-import { lyricMotionSource } from './lyric-motion.mjs';
-import { installBackdrop } from './backdrop.mjs';
-import { createBeatTap } from './beat-tap.mjs';
-import { installPlayback } from './playback.mjs';
-import { createPlaybackArtwork } from './playback-artwork.mjs';
+import { backdropCall, hostSource, lyricMotionCall, playbackCall, reportPageFailure } from './page-modules.mjs';
 import { playbackStyle } from './playback-style.mjs';
 import { installResizeGuard } from './resize-guard.mjs';
 import { startGlass } from './glass-bridge.mjs';
@@ -265,9 +259,10 @@ function applyTypography() {
   return window.__neteaseTypography;
 }
 
-function installModules(modules, version) {
+function installModules(modules, version, report) {
   if (location.protocol !== 'orpheus:') return;
-  const failures = window.__hlFailures ||= [];
+  // 空数组表示已注入且没有失败。巡检据此区分「未注入」与「无失败」。
+  window.__hlFailures ||= [];
   const versions = version ? (window.__hlJsVersions ||= Object.create(null)) : window.__hlJsVersions;
   for (const [name,install,marker] of modules) {
     function start() {
@@ -291,11 +286,7 @@ function installModules(modules, version) {
         if (!(name in versions)) versions[name] = before ? null : version;
         else if (!before && versions[name] !== version) versions[name] = null;
       } catch (error) {
-        const message = name + ': ' + String(error).slice(0,500);
-        if (!failures.includes(message)) {
-          failures.push(message);
-          window.hlModuleFailed?.(message);
-        }
+        report(name, error);
       }
     }
     if (name === 'resize-guard' || document.body) start();
@@ -304,14 +295,14 @@ function installModules(modules, version) {
 }
 export function documentSource(css, version = null) {
   const modules = [
-    ['resize-guard',installResizeGuard,'','__hlResizeGuard'],
-    ['typography',applyTypography,'','__neteaseTypography'],
-    ['playback',installPlayback,JSON.stringify(css)+',host,'+createPlaybackArtwork,'hl-playback-style'],
-    ['update-notice',installUpdateNotice,'','__hlUpdate'],
-    ['lyric-motion',lyricMotionSource,createWordEmphasis+',host','hl-motion-style'],
-    ['backdrop',installBackdrop,createBeatTap+',host','hl-backdrop-style'],
-  ].map(([name,install,args,marker]) => '['+JSON.stringify(name)+',()=>('+install+')('+args+'),'+JSON.stringify(marker)+']');
-  return '(()=>{const host=('+createHostAdapter+')();('+installModules+')(['+modules.join(',')+'],'+JSON.stringify(version)+');})()';
+    ['resize-guard','('+installResizeGuard+')()','__hlResizeGuard'],
+    ['typography','('+applyTypography+')()','__neteaseTypography'],
+    ['playback',playbackCall(JSON.stringify(css)),'hl-playback-style'],
+    ['update-notice','('+installUpdateNotice+')()','__hlUpdate'],
+    ['lyric-motion',lyricMotionCall(),'hl-motion-style'],
+    ['backdrop',backdropCall(),'hl-backdrop-style'],
+  ].map(([name,call,marker]) => '['+JSON.stringify(name)+',()=>'+call+','+JSON.stringify(marker)+']');
+  return '(()=>{const host='+hostSource+';('+installModules+')(['+modules.join(',')+'],'+JSON.stringify(version)+','+reportPageFailure+');})()';
 }
 async function pageSource() {
   const renderer = fileURLToPath(new URL('../MacOS/render-symbols', import.meta.url));

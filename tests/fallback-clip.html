@@ -15,10 +15,10 @@
 <main data-hl-layout><div class="hl-words"><span class="hl-word" data-fill="partial" style="--lit:95%">H</span></div></main>
 <pre id="result">等待生产样式</pre>
 <script type="module">
-import { lyricMotionSource } from '../src/lyric-motion.mjs';
 import { createHostAdapter } from '../src/host.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
 const result = document.querySelector('#result');
-const install = Function('location', 'host', '(' + lyricMotionSource + ')(null,host)');
+const install = Function('location', 'host', lyricMotionCall('null'));
 install({ protocol: 'orpheus:' }, createHostAdapter());
 await document.fonts.ready;
 const word = document.querySelector('.hl-word');

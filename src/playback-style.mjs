@@ -2,7 +2,7 @@
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
  * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。已标记的队列空壳整体隐藏，宿主背景模糊和阴影不露出。保留原生队列锚点的几何并移出定制布局的焦点顺序。缺少图集时保留原生图标，自定义键显示文字或符号。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
- *        已挂载队列放行宿主标题栏拖窗，其余区域保留原生侧栏点击。
+ *        已挂载队列的外壳只在列表矩形内接收点击。左栏控件、标题栏和右下胶囊直接可用，点击列表外不关闭队列。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function playbackStyle({ miniIcon, transport, speakers }) {
@@ -289,19 +289,11 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     .hl-view-glass button::after {content:"";display:block;background:currentColor;translate:0 .5px;}
     .hl-views .hl-view-lyrics::after {--hl-symbol:10;width:18px;height:18px;}
     .hl-views .hl-view-queue::after {--hl-symbol:11;width:16.5px;height:16.5px;}
-    /* 外壳放行宿主标题栏和右下胶囊，其余区域保留原生点击。 */
+    /* 外壳覆盖整窗。只保留列表矩形接收点击：左栏控件、标题栏和右下胶囊直接可用，点击列表外不关闭队列。 */
     body.vinyl-mode[data-hl-queue-frame]:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) {
-      --hl-hole-right:calc(100% - var(--hl-view-right));
-      --hl-hole-left:calc(var(--hl-hole-right) - 3 * var(--hl-view-size) - var(--hl-view-gap));
-      --hl-hole-bottom:calc(100% - var(--hl-view-bottom));
-      --hl-hole-top:calc(var(--hl-hole-bottom) - var(--hl-view-size));
-      --hl-sheet-top:clamp(0px,var(--hl-queue-drag-bottom,0px),var(--hl-hole-top));
       -webkit-app-region:initial;
-      clip-path:polygon(0 var(--hl-sheet-top),100% var(--hl-sheet-top),100% var(--hl-hole-top),
-        var(--hl-hole-left) var(--hl-hole-top),var(--hl-hole-left) var(--hl-hole-bottom),
-        var(--hl-hole-right) var(--hl-hole-bottom),var(--hl-hole-right) var(--hl-hole-top),
-        100% var(--hl-hole-top),100% 100%,0 100%);
-    }
+      clip-path:inset(var(--hl-queue-top) calc(100% - var(--hl-queue-left) - var(--hl-queue-width))
+        calc(100% - var(--hl-queue-top) - var(--hl-queue-height)) var(--hl-queue-left));}
     body.vinyl-mode[data-hl-queue-frame]:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) .cmd-sidesheet-inner {
       -webkit-app-region:no-drag;}
     /* 只在标签矩形处让标题栏放行，保留其余区域的拖动与双击。 */

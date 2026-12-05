@@ -11,9 +11,9 @@
 <pre id="result">正在检查隐藏歌词绘制…</pre>
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
-import { lyricMotionSource } from '../src/lyric-motion.mjs';
 import { createWordEmphasis } from '../src/word-emphasis.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
 
 const reports=[];
 function check(id, passed, actual) {reports.push({id,passed,actual});}
@@ -46,7 +46,7 @@ async function verify(initialView) {
       return (time,...geometry)=>{draw(time,...geometry);draws++;lastDraw=time;};
     }
     const load=async()=>({json:async()=>({yrc:{lyric:'[5000,2000](5000,1000,0)第一(6000,1000,0)句'}})});
-    win.Function('location','fetch','host','words','('+lyricMotionSource+')(words,host)')(
+    win.Function('location','fetch','host','words',lyricMotionCall('words'))(
       {protocol:'orpheus:'},load,createHostAdapter(),counted);
     const paint=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
     const visibility=()=>win.getComputedStyle(column).visibility;

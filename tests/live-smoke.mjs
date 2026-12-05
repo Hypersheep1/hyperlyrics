@@ -153,17 +153,15 @@ function pageOperation(protocol, action, value, restoring, host) {
   };
   const buttons = { lyrics: find('.hl-view-lyrics'), queue: find('.hl-view-queue') };
 
-  function bounds(node, { transparentInput = false, blockers = false } = {}) {
+  function bounds(node, { blockers = false } = {}) {
     if (!node) return null;
     const rect = node.getBoundingClientRect();
     const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
     const right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
     let exposed = right > left && bottom > top;
-    const opacity = transparentInput ? getComputedStyle(node).opacity : null;
     for (let el = node; el && exposed; el = el.parentElement) {
       const css = getComputedStyle(el);
-      exposed = css.display !== 'none' && css.visibility === 'visible' &&
-        ((transparentInput && el === node) || Number(css.opacity) > .01);
+      exposed = css.display !== 'none' && css.visibility === 'visible' && Number(css.opacity) > .01;
     }
     const points = exposed ? [[.5, .5], [.1, .5], [.9, .5], [.5, .1], [.5, .9]] : [];
     const topElements = new Set();
@@ -172,9 +170,8 @@ function pageOperation(protocol, action, value, restoring, host) {
       if (blockers && element) topElements.add(element);
       return node.contains(element);
     });
-    const result = { visible: exposed && (!transparentInput || Number(opacity) > .01), hit,
+    const result = { visible: exposed, hit,
       rect: [rect.x, rect.y, rect.width, rect.height].map(n => Math.round(n)) };
-    if (transparentInput) result.opacity = opacity;
     if (blockers && !hit && exposed) {
       result.blockers = [...topElements].map(element => ({
         tag: element.localName,
@@ -293,7 +290,8 @@ function pageOperation(protocol, action, value, restoring, host) {
     menuReady: Boolean(bounds(menu)?.hit),
     view: page?.dataset.hlView ?? null, lyricsKey: storedLyrics(), queue: bounds(queue),
     queueReady: Boolean(queueButton && !queueButton.matches(':disabled,[aria-disabled="true"]')),
-    queuePending: document.body.hasAttribute('data-hl-queue-pending'),
+    // 视图键先于原生侧栏切换。两者不一致时侧栏仍在挂载或退场。
+    queuePending: (page?.dataset.hlView === 'queue') !== Boolean(document.querySelector('#page_pc_playlist:not(.cmd-sidesheet-inner[class*="content_hide"] *)')),
     viewReady: Object.values(buttons).every(node => bounds(node)?.hit),
     art: bounds(find('.hl-artwork')), footer: bounds(footer, { blockers: true }), footerHovered: Boolean(footer?.matches(':hover')),
     viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, domFullscreen: Boolean(document.fullscreenElement),
@@ -310,7 +308,8 @@ function pageOperation(protocol, action, value, restoring, host) {
     play: control(footer?.querySelector('.middle .play-btn')),
     progress: {
       track: { ...trackBounds, painted, visible: Boolean(trackBounds?.visible && painted) },
-      input: control(rail?.querySelector('input[type="range"]'), { transparentInput: true }),
+      // 网易云的 range 输入为 0×0，指针事件由滑块容器接收。命中测试针对容器。
+      hit: control(rail),
     },
     volume: control(footer?.querySelector('.hl-volume input[type="range"]')),
     tabs: bounds(tabs), tabsExpected: Boolean(page?.hasAttribute('data-hl-covered') &&
@@ -335,8 +334,7 @@ function assertions(state, errors, expectControls) {
       expectControls ? control : '收起、评论页或原版布局');
   }
   check('progress-track', expectControls ? state.progress.track.visible : null, state.progress?.track);
-  check('progress-input', expectControls ? state.progress.input.hit === true && state.progress.input.enabled : null,
-    state.progress?.input);
+  check('progress-hit', expectControls ? state.progress.hit.hit === true : null, state.progress?.hit);
   const lyricView = expectControls && state.view === 'lyrics';
   check('歌词舞台', lyricView && state.nativeLyrics ? state.stage?.visible === true :
     expectControls && ['queue', 'none'].includes(state.view) ? !state.stage?.visible : null,

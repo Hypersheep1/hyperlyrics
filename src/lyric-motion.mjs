@@ -1,16 +1,16 @@
 /**
  * [INPUT]: lyric-style.mjs 提供舞台样式。host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
- * [OUTPUT]: lyricMotionSource 序列化样式与安装函数。帧异常上报，重复失败按半秒重试。installLyricMotion 挂载逐词填色与错峰抬升的歌词。前奏保留键盘入口。焦点离开舞台时开始回位。点击即定位，停滚 1.5 秒后自动跟随当前行。向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
+ * [OUTPUT]: installLyricMotion 接收逐词工厂、宿主适配表、样式函数与失败上报。帧异常上报，重复失败按半秒重试。挂载逐词填色与错峰抬升的歌词。前奏保留键盘入口。焦点离开舞台时开始回位。点击即定位，停滚 1.5 秒后自动跟随当前行。向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
  * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。希腊语两种小写 sigma 使用同一匹配键。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
 import { lyricStyle } from './lyric-style.mjs';
 
-export function installLyricMotion(createWordEmphasis, host = createHostAdapter(), style = lyricStyle) {
+export function installLyricMotion(createWordEmphasis, host = createHostAdapter(), style = lyricStyle, report = console.error) {
   if (location.protocol !== 'orpheus:' || document.getElementById('hl-motion-style')) return;
   if (!document.body) {
-    document.addEventListener('DOMContentLoaded', ()=>installLyricMotion(createWordEmphasis, host, style), {once:true});
+    document.addEventListener('DOMContentLoaded', ()=>installLyricMotion(createWordEmphasis, host, style, report), {once:true});
     return;
   }
   const sheet = document.createElement('style');
@@ -699,11 +699,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       }
       frameFailed=true;
       requestAnimationFrame(tick);
-      const message='lyric-motion: '+String(error).slice(0,500), failures=window.__hlFailures ||= [];
-      if(!failures.includes(message)) {
-        failures.push(message);
-        window.hlModuleFailed?.(message);
-      }
+      report('lyric-motion',error);
     }
   }
   function frame(now) {
@@ -748,7 +744,3 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   }
   requestAnimationFrame(tick);
 }
-
-export const lyricMotionSource = `function (words, host) {
-  (${installLyricMotion})(words, host, ${lyricStyle});
-}`;

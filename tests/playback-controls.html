@@ -19,13 +19,9 @@
   <div class="page-footer"><div><div class="slider-vinyl" style="position:relative;width:300px;--track-precent:20%"><div class="track"></div><input type="range" min="0" max="100" step="0.1" value="20"></div></div><div class="middle"><button data-testid="tid_playbar_playlist_btn">播放列表</button></div></div>
 </main>
 <script type="module">
-import { createHostAdapter } from '../src/host.mjs';
-import { installPlayback } from '../src/playback.mjs';
-import { createPlaybackArtwork } from '../src/playback-artwork.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
-import { lyricMotionSource } from '../src/lyric-motion.mjs';
-import { createWordEmphasis } from '../src/word-emphasis.mjs';
 import { installUpdateNotice } from '../src/update-notice.mjs';
+import { hostSource, playbackCall, lyricMotionCall } from '../src/page-modules.mjs';
 
 const query = selector => document.querySelector(selector);
 const paint = () => new Promise(requestAnimationFrame);
@@ -142,7 +138,7 @@ async function verify() {
     for (const item of tabs) item.classList.toggle('active', item === tab);
   };
   const css = playbackStyle({miniIcon:'', transport:'', speakers:''});
-  const install = Function('location','localStorage','css','const createHostAdapter='+createHostAdapter+';(' + installPlayback.toString() + ')(css,undefined,'+createPlaybackArtwork+')');
+  const install = Function('location','localStorage','css','const host='+hostSource+';'+playbackCall());
   const mount = rules => install({protocol:'orpheus:'}, {getItem:() => null, setItem() {}}, rules);
   const legacy = document.createElement('style');
   legacy.id = 'hl-playback-style';
@@ -436,10 +432,8 @@ async function verify() {
   document.body.classList.add('vinyl-mode');
   document.body.append(other);
   check(document.body.hasAttribute('data-hl-queue-frame'),'P59 队列定位未生效');
-  const dragBottom=parseFloat(document.body.style.getPropertyValue('--hl-queue-drag-bottom'));
   const columnTop=query('[class^="TrackDisplayContainer_"]').getBoundingClientRect().top;
-  check(dragBottom===Math.round(Math.max(0,Math.min(columnTop,query('.page-header').getBoundingClientRect().bottom))),
-    '打开队列时的拖窗孔没有受标题栏和实体面板限制');
+  check(parseFloat(document.body.style.getPropertyValue('--hl-queue-top'))===Math.round(columnTop),'队列外壳顶边没有对齐右栏');
   const otherWidth=other.firstChild.getBoundingClientRect().width;
   queue.click();
   const pendingWidth=other.firstChild.getBoundingClientRect().width;
@@ -482,9 +476,9 @@ async function verifyRemount() {
     }};
     doc.querySelector('.middle').__reactFiberTest={memoizedProps:{store}};
     const rules=playbackStyle({miniIcon:'',transport:'',speakers:''});
-    win.Function('location','localStorage','css','const createHostAdapter='+createHostAdapter+';('+installPlayback.toString()+')(css,undefined,'+createPlaybackArtwork+')')({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
+    win.Function('location','localStorage','css','const host='+hostSource+';'+playbackCall())({protocol:'orpheus:'},{getItem:()=>null,setItem(){}},rules);
     const lyrics='[1000,3000](1000,3000,0)第一句\n[4000,4000](4000,4000,0)第二句';
-    win.Function('location','fetch','const createHostAdapter='+createHostAdapter+';('+lyricMotionSource+')('+createWordEmphasis.toString()+')')(
+    win.Function('location','fetch','const host='+hostSource+';'+lyricMotionCall())(
       {protocol:'orpheus:'},async()=>({json:async()=>({yrc:{lyric:lyrics}})}));
     const nextFrame=()=>new Promise(r=>win.requestAnimationFrame(r));
     async function until(test){const until=performance.now()+1200;while(!test() && performance.now()<until)await nextFrame();return test();}
@@ -610,7 +604,7 @@ function verifyIconFallback() {
 const result = query('#result');
 try {
   verifyIconFallback();
-  Function('location', 'const createHostAdapter='+createHostAdapter+';(' + lyricMotionSource + ')()')({protocol:'orpheus:'});
+  Function('location', 'const host='+hostSource+';'+lyricMotionCall('undefined'))({protocol:'orpheus:'});
   await verify();
   await verifyProgress();
   await verifyRemount();

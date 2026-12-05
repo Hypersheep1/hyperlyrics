@@ -10,8 +10,8 @@
 <title>背景帧恢复回归</title>
 <pre id="result">正在检查背景帧恢复…</pre>
 <script type="module">
-import { installBackdrop } from '../src/backdrop.mjs';
 import { createHostAdapter } from '../src/host.mjs';
+import { backdropCall } from '../src/page-modules.mjs';
 
 async function fixture(verify) {
   const iframe=document.createElement('iframe');
@@ -66,7 +66,7 @@ async function fixture(verify) {
       draws++;
     };
     win.Function('location','host','beats','performance','requestAnimationFrame','cancelAnimationFrame','setTimeout','clearTimeout',
-      '('+installBackdrop+')(()=>beats,host)')({protocol:'orpheus:'},createHostAdapter(),beats,{now:()=>now},
+      backdropCall('()=>beats'))({protocol:'orpheus:'},createHostAdapter(),beats,{now:()=>now},
       request,id=>frames.delete(id),timeout,id=>timers.delete(id));
     for(let i=0;i<20 && !frames.size;i++) await settle();
     advance(34);
