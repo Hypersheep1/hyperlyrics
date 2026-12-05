@@ -1,5 +1,5 @@
 /**
- * [INPUT]: apply-fonts.mjs 生成的正式注入源码和可延迟挂载的页面。
+ * [INPUT]: page-source.mjs 生成的正式注入源码和可延迟挂载的页面。
  * [OUTPUT]: 验证模块启动失败后其余模块照常加载，同一错误只报告一次。验证等长替换、嵌套字体更新、分批读取与可见性恢复，以及 JS 与 CSS 来源。
  * [POS]: 覆盖已打开的页面和新文档的两条启动路径。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { documentSource } from '../src/apply-fonts.mjs';
+import { documentSource } from '../src/page-source.mjs';
 
 const source = documentSource('');
 for (const delayed of [false,true]) {

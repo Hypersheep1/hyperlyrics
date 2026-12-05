@@ -1,5 +1,5 @@
-"""[INPUT]: 读取安装命令、安装助手、宿主选择、NodeRuntime 与 Finder 入口。用临时树模拟 Dock 和 launchd。
-[OUTPUT]: 检查服务健康、部署所有权、路径选择、卸载保护和 Dock 写入回滚。
+"""[INPUT]: 读取安装助手、宿主选择与 Finder 入口。用临时树模拟 Dock 和 launchd，用桩程序代替 attach-player。
+[OUTPUT]: 检查服务健康、部署所有权、路径选择、卸载保护和 Dock 写入回滚。检查 1.1.0 三参数登录项的兼容与改写，以及部署缺件时的校验。
 [POS]: 运行隔离副本，不运行实际部署入口。参数指向 scratchpad 中的工作目录。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -104,7 +104,7 @@ official_model.write_text((src / 'official-player.swift').read_text()
                           .replace('NeteaseMusic.app', 'StoreMusic.app'))
 probe = work / 'probe'
 subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-module-cache-path', str(work / 'modules'),
-                str(main), str(src / 'node-runtime.swift'), str(official_model), '-o', str(probe)], check=True)
+                str(main), str(official_model), '-o', str(probe)], check=True)
 
 label = 'io.github.hypersheep1.hyperlyrics'
 failures = []
@@ -131,30 +131,28 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None, pri
     for app, bundle_id in [(release, label), (installed, label), (official, 'com.netease.163music')]:
         write(app / 'Contents/Info.plist', plistlib.dumps({'CFBundleIdentifier': bundle_id}).decode())
     write(release / 'Contents/MacOS/watch-player', '', True)
-    write(installed / 'Contents/Resources/apply-fonts.mjs', '')
-    node = home / '.local/bin/node'
-    write(node, '#!/bin/sh\nif [ "$1" = -v ]; then echo v22.0.0; elif [ "$1" != -e ]; then echo node > "$WATCH_FIXTURE/finder"; fi\n', True)
+    write(installed / 'Contents/MacOS/attach-player', '', True)
+    write(installed / 'Contents/Resources/page.js', '__HL_ICONS__')
     owner = support / 'HyperLyrics.app' if legacy else installed
     agent = home / 'Library/LaunchAgents' / (label + '.watch.plist')
-    watch_args = [str(owner / 'Contents/MacOS/watch-player'), str(node), str(owner / 'Contents/Resources/apply-fonts.mjs')]
+    watch_args = [str(owner / 'Contents/MacOS/watch-player')]
     write(agent, plistlib.dumps({'Label': label + '.watch', 'ProgramArguments': watch_args}).decode())
     if status:
         write(root / 'job', status)
-    env = dict(os.environ, HOME=str(home), WATCH_FIXTURE=str(root), MELOLYRICS_NODE=str(node))
+    env = dict(os.environ, HOME=str(home), WATCH_FIXTURE=str(root))
     if prepare and verb != 'install':
         prepare(root, home, support, agent, official, release)
     if verb == 'finder':
-        text = (src / 'launch').read_text().replace('/opt/homebrew/bin', str(root / 'opt/bin'))
-        text = text.replace('/usr/local/bin', str(root / 'local/bin'))
+        text = (src / 'launch').read_text()
         for system, stub in [('/bin/launchctl', 'legacy-print'), ('/usr/bin/open', 'open'), ('/usr/bin/osascript', 'alert')]:
             text = text.replace(system, str(root / stub))
-        text = text.replace('/Applications/NetEaseMusic.app', str(official))
-        text = text.replace('/Applications/NeteaseMusic.app', str(root / 'StoreMusic.app'))
         write(root / 'legacy-print', '#!/bin/sh\ntest -f "$WATCH_FIXTURE/job"\n', True)
         write(root / 'open', '#!/bin/sh\necho open > "$WATCH_FIXTURE/finder"\nprintf "%s\\n" "$1" > "$WATCH_FIXTURE/open-path"\n', True)
         write(root / 'alert', '#!/bin/sh\necho alert > "$WATCH_FIXTURE/finder"\n', True)
         launcher = release / 'Contents/MacOS/launch'
         write(launcher, text, True)
+        code = 1 if (root / 'attach-fails').exists() else 0
+        write(launcher.parent / 'attach-player', f'#!/bin/sh\necho attach > "$WATCH_FIXTURE/finder"\nexit {code}\n', True)
         if helper:
             (launcher.parent / 'single-dock').symlink_to(probe)
         result = subprocess.run(['/bin/zsh', str(launcher)], env=env, capture_output=True, text=True, timeout=15)
@@ -179,19 +177,19 @@ def run(status, verb, helper=True, legacy=False, prepare=None, inspect=None, pri
 
 check('I03 停运重装', run('not running', 'install'), (True, ['kickstart']))
 check('I04 停运校验', run('not running', 'verify'), (False, []))
-check('I33 停运 Finder', run('not running', 'finder'), ('node', []))
+check('I33 停运 Finder', run('not running', 'finder'), ('attach', []))
 check('I01 未注册安装', run('', 'install'), (True, ['bootstrap']))
 check('I02 正常校验', run('running', 'verify'), (True, []))
 check('I34 正常 Finder', run('running', 'finder'), ('open', []))
 check('I16 健康重装', run('running', 'install'), (True, []))
 check('过渡期间重装', run('starting', 'install'), (True, []))
 check('停运唤起后超时', run('broken', 'install'), (False, ['kickstart']))
-check('未注册 Finder', run('', 'finder'), ('node', []))
+check('未注册 Finder', run('', 'finder'), ('attach', []))
 check('旧安装 Finder', run('running', 'finder', legacy=True), ('open', []))
-check('缺少助手 Finder', run('', 'finder', helper=False), ('node', []))
+check('缺少助手 Finder', run('', 'finder', helper=False), ('attach', []))
 for state in ['pending', 'missing-pid', 'foreign', 'foreign-arguments', 'permission', 'unknown']:
     check(state + ' verify', run(state, 'verify'), (False, []))
-    check(state + ' Finder', run(state, 'finder'), ('node', []))
+    check(state + ' Finder', run(state, 'finder'), ('attach', []))
 for state in ['foreign', 'foreign-arguments', 'permission', 'unknown']:
     check(state + ' 重装保护', run(state, 'install'), (False, []))
 for state in ['permission', 'unknown']:
@@ -251,20 +249,32 @@ for args, retained in [
           (True, ['bootout'], False, '用户日志', retained))
 check('A04 未知身份仍保留任务', run('foreign', 'remove', prepare=rotated_log, inspect=log_result),
       (False, [], True, '用户日志', ['MeloLyrics/watch.log']))
-def bad_client(root, home, support, agent, official, release, *, case):
-    record = plistlib.loads(agent.read_bytes())
-    client = Path(record['ProgramArguments'][2])
-    if case == 'wrong':
-        record['ProgramArguments'][2] = str(client.with_name('other.mjs'))
+def bad_deployment(root, home, support, agent, official, release, *, case):
+    installed = support / 'MeloLyrics.app'
+    if case == 'old-arguments':
+        record = plistlib.loads(agent.read_bytes())
+        record['ProgramArguments'] += ['/usr/local/bin/node', str(installed / 'Contents/Resources/apply-fonts.mjs')]
         agent.write_bytes(plistlib.dumps(record))
-    elif case == 'missing':
-        client.unlink()
+    elif case == 'missing-attacher':
+        (installed / 'Contents/MacOS/attach-player').unlink()
+    elif case == 'missing-page':
+        (installed / 'Contents/Resources/page.js').unlink()
     else:
-        client.chmod(0)
+        (installed / 'Contents/Resources/page.js').chmod(0)
 
-for case in ['wrong', 'missing', 'unreadable']:
-    check('I05 校验客户端 ' + case, run('running', 'verify',
-          prepare=lambda *paths: bad_client(*paths, case=case)), (False, []))
+for case in ['old-arguments', 'missing-attacher', 'missing-page', 'unreadable-page']:
+    check('I05 校验部署 ' + case, run('running', 'verify',
+          prepare=lambda *paths: bad_deployment(*paths, case=case)), (False, []))
+# 1.1.0 自动更新到 1.1.1 后，登录项仍带 Node 与脚本两个参数。health 照常识别，重装改写为单参数。
+def old_agent(root, home, support, agent, official, release):
+    bad_deployment(root, home, support, agent, official, release, case='old-arguments')
+
+check('M14 旧登录项 Finder', run('running', 'finder', prepare=old_agent), ('open', []))
+def rewritten(root, home, support, agent, official, result, actual):
+    watcher = support / 'MeloLyrics.app/Contents/MacOS/watch-player'
+    return actual[0], plistlib.loads(agent.read_bytes())['ProgramArguments'] == [str(watcher)]
+
+check('M14 旧登录项重装改写', run('running', 'install', prepare=old_agent, inspect=rewritten), (True, True))
 def seed_recent(root, home, support, agent, official, release, *, pinned=True, refresh_failure=False, concurrent=False):
     if pinned:
         (root / 'persistent-apps.plist').write_bytes(plistlib.dumps([player_tile(official, 'com.netease.163music')]))
@@ -320,14 +330,8 @@ for args, exists, contains in [({}, False, False), ({'existing': True}, True, Fa
     check('I28 安装失败后日志目录 ' + str(args), run('', 'install', prime=False,
           prepare=lambda *paths: failed_registration(*paths, **args), inspect=log_directory_result),
           (False, exists, contains, True))
-def finder_runtime(root, home, support, agent, official, release, *, fallback):
-    write(home / '.local/bin/node', '#!/bin/sh\nif [ "$1" = -e ]; then exit 1; fi\necho old > "$WATCH_FIXTURE/finder"\n', True)
-    if fallback:
-        write(root / 'opt/bin/node', '#!/bin/sh\nif [ "$1" = -e ]; then exit 0; fi\necho fallback > "$WATCH_FIXTURE/finder"\n', True)
-
-for fallback in [False, True]:
-    check('I31 Finder Node ' + str(fallback), run('', 'finder',
-          prepare=lambda *paths: finder_runtime(*paths, fallback=fallback)), ('fallback' if fallback else 'alert', []))
+check('I31 Finder 接管失败时提示', run('', 'finder',
+      prepare=lambda root, *rest: write(root / 'attach-fails', '')), ('alert', []))
 def official_candidates(root, home, support, agent, official, release, *, case):
     import shutil
     alternate = root / 'StoreMusic.app'
@@ -341,20 +345,4 @@ def official_candidates(root, home, support, agent, official, release, *, case):
 for case, expected in [('alternate', 'open'), ('duplicate', 'alert'), ('missing', 'alert'), ('wrong-id', 'alert')]:
     check('I37 Finder 宿主人选 ' + case, run('running', 'finder',
           prepare=lambda *paths: official_candidates(*paths, case=case)), (expected, []))
-def install_node_path():
-    root = Path(tempfile.mkdtemp(dir=work))
-    write(root / 'relative/node', '#!/bin/sh\nexit 0\n', True)
-    (root / 'directory/node').mkdir(parents=True)
-    absolute = root / 'absolute'
-    write(absolute / 'node', '#!/bin/sh\nexit 0\n', True)
-    script = (src.parent / 'Install.command').read_text()
-    start = script.index("runtime=''")
-    end = script.index('# 专用运行环境', start)
-    text = script[start:end] + '\nprint -r -- "$runtime"'
-    result = subprocess.run(['/bin/zsh', '-c', text], cwd=root,
-                            env={'PATH': f'relative:{root / "directory"}:{absolute}'},
-                            text=True, capture_output=True, check=True, timeout=15)
-    return result.stdout.strip() == str(absolute / 'node')
-
-check('M13 安装运行时跳过相对路径与目录', install_node_path(), True)
 sys.exit(bool(failures))

@@ -14,7 +14,7 @@ import { basename, extname, join, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { documentSource } from '../src/apply-fonts.mjs';
+import { documentSource } from '../src/page-source.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
 import { css116, mapStyleTemplates } from './compat-css.mjs';
 

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: host.mjs 提供封面选择器及缩放停稳时长。播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。apply-fonts.mjs 传入 beat-tap.mjs 的 createBeatTap。
+ * [INPUT]: host.mjs 提供封面选择器及缩放停稳时长。播放布局提供原生封面、可见尺寸和歌曲页实际覆盖范围。page-modules.mjs 传入 beat-tap.mjs 的 createBeatTap。
  * [OUTPUT]: installBackdrop 用 WebGL 绘制封面网格渐变。每拍全屏同相轻微起伏，只移动色网格的采样坐标。拖窗时拉伸上一帧，停稳后重设分辨率并刷新封面。封面缺失、解码或取色失败、GPU 失效时显示原生背景，恢复后重绘。
  * [POS]: page-modules.mjs 生成此函数的注入调用。歌词与控件位于画布前方。画布隐藏、冻结或等待重试时释放节拍订阅。帧异常经注入的 report 上报后间隔半秒重试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md

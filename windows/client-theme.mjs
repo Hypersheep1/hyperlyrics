@@ -1,20 +1,53 @@
-// Windows uses one fixed bilingual family on every NetEase screen, plus Apple
+// Windows uses an automatic Apple-first bilingual font stack (SF Pro + PingFang SC when installed,
+// automatically falling back to open-source OFL Inter + Source Han Sans SC), plus Apple
 // continuous-curvature squircles (smooth = 0.6) via hardware-accelerated clip-path.
 export function installClientTheme(faces, clientCss) {
   const style = document.getElementById('hl-windows-font-style') || document.createElement('style');
   style.id = 'hl-windows-font-style';
-  const stack = '"MeloLyrics SF Pro","MeloLyrics PingFang SC","Segoe UI","Microsoft YaHei",sans-serif';
   const latin = 'U+0000-052F,U+1D00-1EFF,U+2000-206F,U+20A0-22FF,U+2C60-2C7F,U+A720-A7FF,U+FB00-FB06';
   const chinese = 'U+2E80-2FFF,U+3000-303F,U+3100-312F,U+31A0-31EF,U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+FE10-FE1F,U+FE30-FE4F,U+FF00-FFEF,U+20000-323AF';
-  const lyricFaces = faces.filter(([family, weight]) => family === 'SF Pro' || weight === '700')
-    .map(([family,,url]) => '@font-face{font-family:"MeloLyrics Lyrics";font-weight:700;unicode-range:' +
-      (family === 'SF Pro' ? latin : chinese) + ';font-display:swap;src:url(' + JSON.stringify(url) + ')}').join('\n');
+  const isLatinFamily = family => family === 'SF Pro' || family === 'Inter';
+  const hasAppleLatin = faces.some(([family]) => family === 'SF Pro');
+  const hasAppleCjk = faces.some(([family]) => family === 'PingFang SC');
+  const hasOpenLatin = faces.some(([family]) => family === 'Inter');
+  const hasOpenCjk = faces.some(([family]) => family === 'Source Han Sans SC');
+
   const fonts = faces.map(([family, weight, url]) => {
-    const range = family === 'SF Pro' ? 'unicode-range:' + latin + ';' : '';
+    const range = isLatinFamily(family) ? 'unicode-range:' + latin + ';' : '';
     return '@font-face{font-family:"MeloLyrics ' + family + '";font-weight:' + weight + ';' + range +
       'font-display:swap;src:url(' + JSON.stringify(url) + ') format("truetype");}';
   }).join('\n');
-  style.textContent = fonts + lyricFaces + '\n:root{--hl-ui-font:' + stack + '!important;--hl-lyrics-font:"MeloLyrics Lyrics",' + stack + '!important;}\n' + clientCss;
+
+  const latinLyricUrl = (faces.find(([f]) => f === 'SF Pro') || faces.find(([f]) => f === 'Inter'))?.[2];
+  const cjkLyricUrl = (faces.find(([f, w]) => f === 'PingFang SC' && w === '700') ||
+    faces.find(([f]) => f === 'Source Han Sans SC'))?.[2];
+  const lyricFaces = [
+    latinLyricUrl ? '@font-face{font-family:"MeloLyrics Lyrics Latin";font-weight:700;unicode-range:' + latin +
+      ';font-display:swap;src:url(' + JSON.stringify(latinLyricUrl) + ') format("truetype");}' : '',
+    cjkLyricUrl ? '@font-face{font-family:"MeloLyrics Lyrics CJK";font-weight:700;unicode-range:' + chinese +
+      ';font-display:swap;src:url(' + JSON.stringify(cjkLyricUrl) + ') format("truetype");}' : ''
+  ].filter(Boolean).join('\n');
+
+  const uiParts = [];
+  if (hasAppleLatin) uiParts.push('"MeloLyrics SF Pro"');
+  else uiParts.push('"SF Pro Text"', '"SF Pro Display"', '"SF Pro"');
+  if (hasOpenLatin) uiParts.push('"MeloLyrics Inter"');
+  uiParts.push('"Inter"');
+  if (hasAppleCjk) uiParts.push('"MeloLyrics PingFang SC"');
+  else uiParts.push('"PingFang SC"');
+  if (hasOpenCjk) uiParts.push('"MeloLyrics Source Han Sans SC"');
+  uiParts.push('"Source Han Sans SC"', '"Noto Sans SC"', '"Segoe UI"', '"Microsoft YaHei"', 'sans-serif');
+  const stack = uiParts.join(',');
+
+  const lyricParts = [];
+  if (hasAppleLatin) lyricParts.push('"MeloLyrics Lyrics Latin"');
+  else lyricParts.push('"SF Pro Display"', '"SF Pro"', '"MeloLyrics Lyrics Latin"');
+  if (hasAppleCjk) lyricParts.push('"MeloLyrics Lyrics CJK"');
+  else lyricParts.push('"PingFang SC"', '"MeloLyrics Lyrics CJK"');
+  lyricParts.push(stack);
+  const lyricsStack = lyricParts.join(',');
+
+  style.textContent = fonts + '\n' + lyricFaces + '\n:root{--hl-ui-font:' + stack + '!important;--hl-lyrics-font:' + lyricsStack + '!important;}\n' + clientCss;
   if (!style.isConnected) document.head.append(style);
   // A previously attached v5 document can outlive its tray process. Retire its visible controls.
   if (window.__hlOpenFontSettings) {

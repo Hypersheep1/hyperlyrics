@@ -5,7 +5,7 @@
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
  *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
- * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
+ * [POS]: page-source.mjs 装配进页面源码，attach-player 注入。再次接管时仅更新相同控件结构的样式。
  *           Windows 按钮图标随原生播放状态更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

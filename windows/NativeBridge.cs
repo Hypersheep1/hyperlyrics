@@ -20,11 +20,42 @@ using System.Web.Script.Serialization;
 
 sealed class LoopbackFontServer : IDisposable
 {
-    static readonly Tuple<string, string, string>[] Candidates = {
-        Tuple.Create("SF Pro", "1 1000", "SF-Pro"),
-        Tuple.Create("PingFang SC", "400", "PingFangSC-Regular"),
-        Tuple.Create("PingFang SC", "500 600", "PingFangSC-Medium"),
-        Tuple.Create("PingFang SC", "700", "PingFangSC-Bold")
+    sealed class FontCandidate
+    {
+        public string Family, Weight, RouteName;
+        public string[] FileNames;
+        public string Wildcard;
+        public bool IsApple;
+    }
+
+    static readonly FontCandidate[] AppleCandidates = {
+        new FontCandidate {
+            Family = "SF Pro", Weight = "1 1000", RouteName = "SF-Pro.ttf", IsApple = true,
+            FileNames = new[] { "SF-Pro.ttf" }, Wildcard = "SF-Pro*.ttf"
+        },
+        new FontCandidate {
+            Family = "PingFang SC", Weight = "400", RouteName = "PingFangSC-Regular.ttf", IsApple = true,
+            FileNames = new[] { "PingFangSC-Regular.ttf", "PingFang Regular.ttf" }
+        },
+        new FontCandidate {
+            Family = "PingFang SC", Weight = "500 600", RouteName = "PingFangSC-Medium.ttf", IsApple = true,
+            FileNames = new[] { "PingFangSC-Medium.ttf", "PingFang Medium.ttf" }
+        },
+        new FontCandidate {
+            Family = "PingFang SC", Weight = "700", RouteName = "PingFangSC-Bold.ttf", IsApple = true,
+            FileNames = new[] { "PingFangSC-Bold.ttf", "PingFang Bold.ttf" }
+        }
+    };
+
+    static readonly FontCandidate[] OpenCandidates = {
+        new FontCandidate {
+            Family = "Inter", Weight = "100 900", RouteName = "Inter-Variable.ttf", IsApple = false,
+            FileNames = new[] { "Inter-Variable.ttf", "InterVariable.ttf", "Inter[opsz,wght].ttf" }
+        },
+        new FontCandidate {
+            Family = "Source Han Sans SC", Weight = "250 900", RouteName = "SourceHanSansCN-VF.ttf", IsApple = false,
+            FileNames = new[] { "SourceHanSansCN-VF.ttf", "SourceHanSansSC-VF.ttf", "NotoSansSC-VF.ttf" }
+        }
     };
 
     readonly Dictionary<string, string> routes = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -44,14 +75,34 @@ sealed class LoopbackFontServer : IDisposable
         this.onCorners = onCorners;
         string token = GenerateToken();
         cornersPath = "/" + token + "/corners";
-        var available = new List<Tuple<string, string, string>>();
-        foreach (var item in Candidates)
+        var searchDirs = BuildFontSearchDirs(appRoot);
+        var available = new List<FontCandidate>();
+        bool hasAppleLatin = false, hasAppleCjk = false;
+
+        foreach (var item in AppleCandidates)
         {
-            string file = ResolveFontFile(appRoot, item.Item3);
+            string file = ResolveFontFile(searchDirs, item);
             if (file == null) continue;
             available.Add(item);
-            routes["/" + token + "/" + item.Item3 + ".ttf"] = file;
+            routes["/" + token + "/" + item.RouteName] = file;
+            if (item.Family == "SF Pro") hasAppleLatin = true;
+            if (item.Family == "PingFang SC") hasAppleCjk = true;
         }
+        foreach (var item in OpenCandidates)
+        {
+            string file = ResolveFontFile(searchDirs, item);
+            if (file == null) continue;
+            available.Add(item);
+            routes["/" + token + "/" + item.RouteName] = file;
+        }
+
+        if (hasAppleLatin && hasAppleCjk)
+            log("字体引擎：检测到本机 Apple 字体（SF Pro + PingFang SC），已优先启用。");
+        else if (hasAppleLatin || hasAppleCjk)
+            log("字体引擎：检测到部分 Apple 字体，缺失字族自动回退至 Inter / 思源黑体。");
+        else
+            log("字体引擎：未检测到本机 Apple TTF，优先匹配系统 Apple 字体并自动回退至开源字体（Inter + 思源黑体）。");
+
         listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start(16);
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -63,7 +114,7 @@ sealed class LoopbackFontServer : IDisposable
         else
         {
             var serializer = new JavaScriptSerializer();
-            var faces = available.Select(f => new[] { f.Item1, f.Item2, BaseUrl + f.Item3 + ".ttf" }).ToArray();
+            var faces = available.Select(f => new[] { f.Family, f.Weight, BaseUrl + f.RouteName }).ToArray();
             FacesJson = serializer.Serialize(faces);
         }
         Task.Run(() => AcceptLoopAsync(cts.Token));
@@ -76,15 +127,49 @@ sealed class LoopbackFontServer : IDisposable
         return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
     }
 
-    static string ResolveFontFile(string appRoot, string name)
+    static List<string> BuildFontSearchDirs(string appRoot)
     {
-        string local = Path.Combine(appRoot, "windows", "fonts", name + ".ttf");
-        if (File.Exists(local)) return local;
-        string userBase = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!String.IsNullOrEmpty(userBase))
+        var dirs = new List<string>();
+        string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // Priority: 1. MeloLyrics user font pack dir, 2. App bundled windows/fonts,
+        // 3. Windows per-user Fonts dir, 4. Windows system Fonts dir.
+        if (!String.IsNullOrEmpty(localApp))
+            dirs.Add(Path.Combine(localApp, "MeloLyrics-Windows", "fonts"));
+        if (!String.IsNullOrEmpty(appRoot))
+            dirs.Add(Path.Combine(appRoot, "windows", "fonts"));
+        if (!String.IsNullOrEmpty(localApp))
+            dirs.Add(Path.Combine(localApp, "Microsoft", "Windows", "Fonts"));
+        string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+        if (!String.IsNullOrEmpty(winDir)) dirs.Add(winDir);
+        return dirs;
+    }
+
+    static string ResolveFontFile(List<string> dirs, FontCandidate item)
+    {
+        foreach (string dir in dirs)
         {
-            string userPath = Path.Combine(userBase, "MeloLyrics-Windows", "fonts", name + ".ttf");
-            if (File.Exists(userPath)) return userPath;
+            if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+            foreach (string name in item.FileNames)
+            {
+                string full = Path.Combine(dir, name);
+                if (File.Exists(full)) return full;
+            }
+            if (!String.IsNullOrEmpty(item.Wildcard))
+            {
+                try
+                {
+                    foreach (string full in Directory.EnumerateFiles(dir, item.Wildcard))
+                    {
+                        string fn = Path.GetFileName(full);
+                        if (fn.IndexOf("Italic", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("Rounded", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("Mono", StringComparison.OrdinalIgnoreCase) >= 0)
+                            continue;
+                        return full;
+                    }
+                }
+                catch { }
+            }
         }
         return null;
     }

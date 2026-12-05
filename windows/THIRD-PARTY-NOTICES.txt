@@ -1,22 +1,32 @@
-MeloLyrics Windows — License & Aggregate Notice
-==============================================
+MeloLyrics Windows — Third-Party Licenses & Font Notices
+========================================================
 
 1. MeloLyrics Application Code (GPL-3.0-only)
-   All MeloLyrics source files under src/ and windows/ (excluding external
-   font data files) are licensed under the GNU General Public License version 3
-   (GPL-3.0-only). See the LICENSE file in this directory.
+   All MeloLyrics source files under src/ and windows/ are licensed under the
+   GNU General Public License version 3 (GPL-3.0-only). See the LICENSE file
+   in this directory.
    MeloLyrics Windows runs natively on the Windows .NET Framework with zero
-   bundled Node.js runtime.
+   bundled Node.js runtime and zero proprietary fonts.
 
-2. Independent Optional Font Assets (GPL v3 Section 5 Aggregate)
-   In accordance with Section 5 ("Aggregate") of the GNU General Public License
-   v3, this distribution may be aggregated with separate, independent data files
-   that are neither linked into nor derivative of MeloLyrics:
+2. Bundled Open-Source Default Fonts (SIL Open Font License 1.1)
+   Windows does not ship Inter or Source Han Sans by default, so MeloLyrics
+   bundles these two open-source variable TrueType fonts as built-in defaults
+   (used automatically whenever Apple fonts are not installed on the system):
 
-   - Optional External Font Assets (`windows/fonts/*.ttf`, `fonts.zip`,
-     or user-supplied files in `%LOCALAPPDATA%\MeloLyrics-Windows\fonts\`):
-     Font files are completely optional external data assets loaded at runtime
-     as independent files. MeloLyrics does not embed, link, or require any
-     proprietary font file to compile or operate; users may remove, omit, or
-     substitute any font files freely, and each font file remains subject to
-     its own respective license terms.
+   - Inter (Inter-Variable.ttf)
+     Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+     Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+
+   - Source Han Sans SC / 思源黑体 (SourceHanSansCN-VF.ttf)
+     Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font
+     Name 'Source'. (https://github.com/adobe-fonts/source-han-sans)
+     Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+
+   Full SIL OFL 1.1 license text: https://scripts.sil.org/OFL
+
+3. Optional User-Installed Fonts
+   MeloLyrics automatically prioritizes user-installed Apple fonts (SF Pro and
+   PingFang SC) if already present in Windows Fonts or in
+   %LOCALAPPDATA%\MeloLyrics-Windows\fonts\, and falls back seamlessly to
+   Inter + Source Han Sans SC when absent. No proprietary font files are
+   distributed with MeloLyrics.

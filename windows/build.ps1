@@ -1,7 +1,5 @@
 param(
     [Parameter(Mandatory=$false)][string]$NodeExe = 'node',
-    [Parameter(Mandatory=$false)][string]$SFPro = '',
-    [Parameter(Mandatory=$false)][string]$PingFangZip = '',
     [Parameter(Mandatory=$false)][string]$FontsDir = '',
     [Parameter(Mandatory=$false)][string]$Version = '1.1.1',
     [Parameter(Mandatory=$false)][string]$FileVersion = '1.1.1.0',
@@ -38,7 +36,7 @@ New-Item -ItemType Directory -Path $scripts,$fonts | Out-Null
 
 # 1. Pre-compile the page injection bundle once at build time (zero Node.js shipped to users!).
 $bundleOut = Join-Path $scripts 'page-bundle.js'
-$launchUrl = (New-Object System.Uri((Join-Path $PSScriptRoot 'launch.mjs'))).AbsoluteUri
+$launchUrl = (New-Object System.Uri((Join-Path $PSScriptRoot 'page-bundle.mjs'))).AbsoluteUri
 $genScript = "import { writeFileSync } from 'node:fs'; import { buildPageBundle } from '$launchUrl'; writeFileSync(process.argv[1], await buildPageBundle(process.argv[2]), 'utf8');"
 & $NodeExe -e $genScript -- $bundleOut $Version
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $bundleOut)) { throw 'Failed to generate windows/page-bundle.js.' }
@@ -46,31 +44,21 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $bundleOut)) { throw 'F
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'),(Join-Path $PSScriptRoot 'README-Windows.md'),(Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $payload
 Set-Content -LiteralPath (Join-Path $payload '.melolyrics-windows') -Encoding ascii -Value $Version
 
-# 2. Optionally pack external font aggregate ZIP archive when provided (GPL v3 Section 5 Aggregate).
+# 2. Optionally pack open-source font ZIP archive (e.g. OFL-1.1 Inter + Source Han Sans SC).
 $fontNames = @()
 $fontSizes = @()
 $fontShas = @()
 $fontsArchiveSha = ''
-$hasFonts = (-not [string]::IsNullOrWhiteSpace($FontsDir)) -or ((-not [string]::IsNullOrWhiteSpace($SFPro)) -and (-not [string]::IsNullOrWhiteSpace($PingFangZip)))
-if ($hasFonts) {
+if (-not [string]::IsNullOrWhiteSpace($FontsDir)) {
     $fnInput = Join-Path $destination 'fonts-input'
     $fnDir = Join-Path $fnInput 'windows\fonts'
     New-Item -ItemType Directory -Path $fnDir | Out-Null
-    if (-not [string]::IsNullOrWhiteSpace($FontsDir)) {
-        $resolvedFonts = (Resolve-Path -LiteralPath $FontsDir).Path
-        foreach ($ttf in Get-ChildItem -LiteralPath $resolvedFonts -Filter '*.ttf' -File | Sort-Object Name) {
-            Copy-Item -LiteralPath $ttf.FullName -Destination (Join-Path $fnDir $ttf.Name)
-        }
-    } else {
-        Copy-Item -LiteralPath (Resolve-Path -LiteralPath $SFPro).Path -Destination (Join-Path $fnDir 'SF-Pro.ttf')
-        $fontArchive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $PingFangZip).Path)
-        try {
-            foreach ($weight in 'Regular','Medium','Bold') {
-                $face = $fontArchive.GetEntry("PingFangSC-Fonts-master/PingFang $weight.ttf")
-                if (!$face) { throw "Missing PingFang SC $weight" }
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($face, (Join-Path $fnDir "PingFangSC-$weight.ttf"))
-            }
-        } finally { $fontArchive.Dispose() }
+    $resolvedFonts = (Resolve-Path -LiteralPath $FontsDir).Path
+    foreach ($ttf in Get-ChildItem -LiteralPath $resolvedFonts -Filter '*.ttf' -File | Sort-Object Name) {
+        Copy-Item -LiteralPath $ttf.FullName -Destination (Join-Path $fnDir $ttf.Name)
+    }
+    foreach ($lic in Get-ChildItem -LiteralPath $resolvedFonts -Filter 'OFL-*.txt' -File | Sort-Object Name) {
+        Copy-Item -LiteralPath $lic.FullName -Destination (Join-Path $payload $lic.Name)
     }
     $collected = @(Get-ChildItem -LiteralPath $fnDir -Filter '*.ttf' -File | Sort-Object Name)
     if ($collected.Count -eq 0) { throw 'No .ttf fonts found to package.' }

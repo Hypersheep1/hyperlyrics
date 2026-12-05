@@ -238,6 +238,10 @@ static class Launcher
 
             timer = new System.Windows.Forms.Timer { Interval = 1500 };
             timer.Tick += (s, e) => Check();
+            this.corners.PlayerWindowAppeared += () => {
+                if (disposed || worker != null || restarting != null) return;
+                SetInterval(80);
+            };
             timer.Start();
 
             if (mode == "--restart-connect")
@@ -400,7 +404,7 @@ static class Launcher
             {
                 if (restarting != null)
                 {
-                    SetInterval(400);
+                    SetInterval(100);
                     ContinueRestart();
                     return;
                 }
@@ -414,7 +418,7 @@ static class Launcher
                         {
                             consecutiveFailures = 0;
                             statusItem.Text = FormatStatus("已连接 · 127.0.0.1:" + activePort);
-                            corners.Refresh();
+                            corners.SyncIfNeeded();
                             SetInterval(3000);
                         }
                         else
@@ -476,11 +480,12 @@ static class Launcher
                     reconnectItem.Visible = true;
                     statusItem.Text = FormatStatus("等待网易云本机端口");
                     var age = DateTime.UtcNow - launched;
-                    if (DateTime.UtcNow >= deferredUntil && age.TotalSeconds >= 2.5 &&
+                    if (age.TotalSeconds < 0.35) { SetInterval(120); return; }
+                    if (DateTime.UtcNow >= deferredUntil &&
                         !(oldest.Id == ownPid && Math.Abs((launched - ownLaunch).TotalSeconds) < 10) &&
                         (attemptedPid != oldest.Id || attemptedStart != launched))
                     {
-                        Restart(active, false);
+                        Restart(active, false, age.TotalSeconds < 3.0);
                     }
                 }
                 finally { active.ForEach(p => p.Dispose()); }
@@ -488,7 +493,7 @@ static class Launcher
             catch (Exception error) { WriteLog(error.Message); }
         }
 
-        void Restart(List<Process> active, bool requested)
+        void Restart(List<Process> active, bool requested, bool fastColdStart = false)
         {
             if (restarting != null) return;
             int existingPort = FindExistingDebugPort(active, activePort);
@@ -532,8 +537,9 @@ static class Launcher
             if (candidates.Count == 0) return;
             restarting = candidates;
             restartForced = false;
-            restartAt = DateTime.UtcNow.AddSeconds(2);
+            restartAt = DateTime.UtcNow.AddMilliseconds(fastColdStart ? 550 : 2000);
             restartDeadline = restartAt.AddSeconds(4);
+            SetInterval(100);
             reconnectItem.Visible = false;
             statusItem.Text = FormatStatus("正在重开网易云以接入");
             WriteLog("正在重开已验证的网易云客户端（" + PlayerVersionText(restartPath) + "）。");

@@ -5,11 +5,11 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify, isDeepStrictEqual } from 'node:util';
-import { officialPaths } from '../src/apply-fonts.mjs';
 import { createHostAdapter } from '../src/host.mjs';
 
 const run = promisify(execFile);
@@ -21,6 +21,13 @@ const views = ['lyrics', 'queue', 'none'];
 async function plist(path) {
   return run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path], { timeout: 1500 })
     .then(({ stdout }) => stdout.trim(), () => null);
+}
+
+// 宗卷不区分大小写。ps 报告磁盘上的拼写，先还原成磁盘拼写再逐字比较。
+function officialPaths(app = '/Applications/NetEaseMusic.app') {
+  const real = path => { try { return realpathSync.native(path); } catch { return path; } };
+  const root = real(app);
+  return { app: root, executable: real(root + '/Contents/MacOS/NeteaseMusic') };
 }
 
 async function officialSession() {

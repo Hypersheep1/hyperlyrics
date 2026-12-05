@@ -9,9 +9,8 @@
 - `run-browser.mjs` 启动本机 Chromium，用独立配置和回环端口运行全部 HTML 夹具。为注入夹具提供正式序列化源码。JSON 记录请求的图形后端配置。每格记录实测视口、媒体偏好、异常、日志和断言。标准错误输出进度。直接浏览器退出后释放标准错误读取端。
 - `run-browser.test.mjs` 以合成浏览器验证子孙仍持标准错误时的 JSON、退出码和配置清理。
 - `fallback-clip.html` 使用正式逐词后备样式。用矩阵入口读取截图，确认亮字形及黑色空白同时存在。
-- `official-paths.test.mjs` 在临时目录模拟 App Store 新装的 NeteaseMusic.app，检查官方目录与主程序还原成磁盘拼写。目录缺失时保留原路径。用假 AppKit 记录检查跳过空应用路径。
-- `update-bridge.test.mjs` 检查包内版本读取、旧副本状态的处理、连接与问候时推送、状态文件替换后推送给所有页面，以及检查请求的转交。
-- `updater.test.swift` 用内存响应检查已知和未知长度的接收限额。用假传输层和临时签名应用检查版本比较、暂存、原子替换、新旧模块布局、缺直接或间接依赖、校验和不符、标识不符、同版本、HTTP 资产地址、暂存复验、安装版本变化、离线就绪状态与部署锁占用。build.zsh 在编译助手前把它与 src/updater.swift 一起编译运行。
+- `official-paths.test.mjs` 用假 AppKit 记录检查 Install.command 的退出片段跳过空应用路径，只结束路径匹配的官方进程。
+- `updater.test.swift` 用内存响应检查已知和未知长度的接收限额。用假传输层和临时签名应用检查版本比较、暂存、原子替换、缺 attach-player、缺 page.js 或缺图标占位符、校验和不符、标识不符、同版本、HTTP 资产地址、暂存复验、安装版本变化、离线就绪状态与部署锁占用。build.zsh 在编译助手前把它与 src/updater.swift 一起编译运行。
 - `lyric-timing.html` 序列化正式歌词渲染器。核对稀疏或完整的重复逐词记录、相邻行归属、容差边界、点击定位、前奏键盘入口和乱序原生时间索引。检查希腊词尾大小写及混合原文。对照 RTL 和 LTR 的逐词后备填色方向与裁剪。核对暂停后恢复首帧、半速外推和面板重建时的外推上限。对照粗细滑块步长、真实输入、跳转及仅滑块环境。注入单次与持续帧异常，检查上报、恢复和重试间隔。
 - `lyric-visibility.html` 用正式播放页样式检查暂停歌词的淡出、稳定隐藏、初次即隐藏、切回首帧填色与共享时钟。隐藏时仍播放的用例保留逐词绘制。原生歌词被「求翻译」提示容器包住时，提示与原生歌词均不可见。非当前行的原句与译文模糊半径一致。
 - `lyric-focus.html` 在真实帧中检查主动失焦、舞台内焦点迁移、方向键再次聚焦和焦点行替换。重建舞台时核对监听配对和回位。
@@ -30,12 +29,12 @@
 - `live-smoke-fixture.mjs` 运行 `node tests/live-smoke-fixture.mjs <已有 Chrome 可执行文件> <隔离输出目录> [--headful|--progress-only]`。用 `--progress-only` 对照生产绘制轨道、0×0 输入与不可操作变体。每组串行运行独立配置和回环页面。Chromium 116 无头模式缺少窗口能力时用前台窗口复验。保存正常、白块与闲置缺陷、切换后异常三组 JSON 和适用的 PNG。检查正例全绿、经典模式闲置对照通过、模拟缺陷有预期红例，以及媒体特性、原生模式、歌词设置与窗口恢复。
 - `live-smoke.test.mjs` 用隔离会话复验全跳过。检查覆盖汇总、失败优先级及历史异常和新异常的归属。
 
-- `watch-startup.test.mjs` 用虚拟时钟和假进程、端口与页面检查首次接管、退避、退出、独立启动和手动更新能力。用假 WebSocket 验证接管暂错与重试上限。覆盖坏目标记录、后续目标失败日志及登记后禁止重试。
+- `attach-loop.test.swift` 用虚拟时钟和内存 DevTools 连接驱动 attach-loop.swift，检查首次接管、退避、退出、独立启动、已有会话保护、重开会话的启动时间和手动更新能力。覆盖登记前暂错的重试与上限、坏目标记录、后续目标失败日志及登记后禁止重试。另查参数与 argv 解析、状态文件版本校验和官方目录的大小写还原。build.zsh 编译运行。
 
-- `watch-session.test.py` 编译隔离的 Watcher。运行 `python3 tests/watch-session.test.py <scratchpad 目录>` 检查会话身份、串行派发及 Node 降级替换。附加 `--updates` 验证退出、重开与空闲应用。用虚拟时钟和信号桩检查定时、手动重排与唤醒。
+- `watch-session.test.py` 编译隔离的 Watcher。运行 `python3 tests/watch-session.test.py <scratchpad 目录>` 检查会话身份、串行派发及派发 attach-player 的参数。附加 `--updates` 验证退出、重开与空闲应用。用虚拟时钟和信号桩检查定时、手动重排与唤醒。
 - `watch-session-fixture.swift.in` 提供假工作区、子进程、更新器和虚拟时钟。
 
-- `watch-health.test.py` 运行隔离的 single-dock 和 Finder 入口。用假 launchd、Dock 和签名验证服务健康、部署所有权、宿主和 Node 路径、卸载保护与 Dock 回滚。运行 `python3 tests/watch-health.test.py <scratchpad 目录>`。
+- `watch-health.test.py` 运行隔离的 single-dock 和 Finder 入口。用假 launchd、Dock 和签名验证服务健康、部署所有权、宿主路径、1.1.0 三参数登录项的兼容与改写、部署缺件、卸载保护与 Dock 回滚。attach-player 以桩程序代替。运行 `python3 tests/watch-health.test.py <scratchpad 目录>`。
 
 ## 浏览器矩阵
 

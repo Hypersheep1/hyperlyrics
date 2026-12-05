@@ -55,6 +55,7 @@ sealed class PlayerCorners : IDisposable
 
     readonly SynchronizationContext uiContext;
     readonly WinEventDelegate hookCallback;
+    public event Action PlayerWindowAppeared;
     readonly CornerCapWindow[] caps = new CornerCapWindow[4]; // 0=TL, 1=TR, 2=BL, 3=BR
     readonly Color[] cornerColors = {
         Color.FromArgb(29, 30, 35),
@@ -63,6 +64,7 @@ sealed class PlayerCorners : IDisposable
         Color.FromArgb(29, 30, 35)
     };
     readonly System.Windows.Forms.Timer settleTimer;
+    int settleStage;
 
     IntPtr fgHook, moveHook, minHook, objHook, locHook;
     IntPtr window, applied;
@@ -84,14 +86,23 @@ sealed class PlayerCorners : IDisposable
     [StructLayout(LayoutKind.Sequential)] struct PointInt { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct SizeInt { public int cx, cy; }
     [StructLayout(LayoutKind.Sequential, Pack = 1)] struct BlendFunction { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+    [StructLayout(LayoutKind.Sequential)] struct WindowPlacement
+    {
+        public int length, flags, showCmd;
+        public PointInt ptMinPosition, ptMaxPosition;
+        public Rect rcNormalPosition;
+    }
 
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr w, int attr, out int value, int bytes);
     [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr w, int attr, ref int value, int bytes);
     [DllImport("user32")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventDelegate proc, uint pid, uint tid, uint flags);
     [DllImport("user32")] static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+    [DllImport("user32")] static extern bool IsWindow(IntPtr w);
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr w, out Rect rect);
+    [DllImport("user32")] static extern bool GetWindowPlacement(IntPtr w, ref WindowPlacement lpwndpl);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32")] static extern bool IsZoomed(IntPtr w);
     [DllImport("user32")] static extern bool IsIconic(IntPtr w);
@@ -112,6 +123,7 @@ sealed class PlayerCorners : IDisposable
     [DllImport("gdi32")] static extern IntPtr CreatePolygonRgn(PointInt[] pts, int count, int fillMode);
     [DllImport("gdi32")] static extern int CombineRgn(IntPtr dest, IntPtr a, IntPtr b, int mode);
     [DllImport("gdi32")] static extern bool EqualRgn(IntPtr a, IntPtr b);
+    [DllImport("gdi32")] static extern int GetRgnBox(IntPtr hrgn, out Rect lprc);
     [DllImport("gdi32")] static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
     [DllImport("gdi32")] static extern bool DeleteDC(IntPtr hdc);
@@ -149,10 +161,18 @@ sealed class PlayerCorners : IDisposable
     {
         uiContext = SynchronizationContext.Current;
         for (int i = 0; i < 4; i++) caps[i] = new CornerCapWindow();
-        settleTimer = new System.Windows.Forms.Timer { Interval = 110 };
+        settleTimer = new System.Windows.Forms.Timer { Interval = 80 };
         settleTimer.Tick += (s, e) => {
             settleTimer.Stop();
-            if (!disposed && !inMoveSize) SafeUpdate(false);
+            if (disposed || inMoveSize) return;
+            SafeUpdate(true);
+            if (settleStage == 1)
+            {
+                settleStage = 2;
+                settleTimer.Interval = 220;
+                settleTimer.Start();
+            }
+            else settleStage = 0;
         };
         hookCallback = OnWinEvent;
         fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, hookCallback, 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -197,6 +217,62 @@ sealed class PlayerCorners : IDisposable
         return false;
     }
 
+    void ScheduleSettle()
+    {
+        if (disposed) return;
+        settleTimer.Stop();
+        settleStage = 1;
+        settleTimer.Interval = 80;
+        settleTimer.Start();
+    }
+
+    static bool IsMinimizedOrTransient(IntPtr w, Rect rect)
+    {
+        if (IsIconic(w) || !IsWindowVisible(w)) return true;
+        int width = rect.Right - rect.Left;
+        int height = rect.Bottom - rect.Top;
+        // Reject Win32 minimized dummy rect (160x28 at -32000,-32000) and tiny transient states.
+        if (width < 260 || height < 180 || rect.Left <= -16000 || rect.Top <= -16000) return true;
+        var wp = new WindowPlacement { length = Marshal.SizeOf(typeof(WindowPlacement)) };
+        if (GetWindowPlacement(w, ref wp) && (wp.showCmd == 2 /* SW_SHOWMINIMIZED */ || wp.showCmd == 0 /* SW_HIDE */))
+            return true;
+        return false;
+    }
+
+    bool TargetStillAlive()
+    {
+        if (window == IntPtr.Zero || !IsWindow(window)) return false;
+        uint pid;
+        return GetWindowThreadProcessId(window, out pid) != 0 && pid == owner;
+    }
+
+    static bool IsOrpheusHost(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        var sb = new System.Text.StringBuilder(32);
+        return GetClassName(hwnd, sb, sb.Capacity) > 0 && String.Equals(sb.ToString(), "OrpheusBrowserHost", StringComparison.Ordinal);
+    }
+
+    public void SyncIfNeeded()
+    {
+        if (disposed || inMoveSize) return;
+        IntPtr prior = EnterPerMonitorDpi();
+        try
+        {
+            if (!TargetStillAlive()) { SafeUpdate(true); return; }
+            Rect rect;
+            if (!GetWindowRect(window, out rect) || IsMinimizedOrTransient(window, rect)) { HideCaps(); return; }
+            var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            if (IsZoomed(window) || bounds == Screen.FromHandle(window).Bounds) { Restore(); return; }
+            if (applied == IntPtr.Zero || appliedSize != bounds.Size || !capsVisible ||
+                rect.Left != lastBounds.Left || rect.Top != lastBounds.Top)
+            {
+                SafeUpdate(true);
+            }
+        }
+        finally { LeavePerMonitorDpi(prior); }
+    }
+
     void OnWinEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint tid, uint time)
     {
         if (disposed || idObject != 0 || IsOwnCap(hwnd)) return;
@@ -215,6 +291,7 @@ sealed class PlayerCorners : IDisposable
             {
                 inMoveSize = false;
                 SafeUpdate(true);
+                ScheduleSettle();
             }
             return;
         }
@@ -223,53 +300,69 @@ sealed class PlayerCorners : IDisposable
             if (hwnd == window) HideCaps();
             return;
         }
+        if (evt == EVENT_SYSTEM_MINIMIZEEND || evt == EVENT_OBJECT_SHOW)
+        {
+            bool isHost = hwnd == window || IsOrpheusHost(hwnd);
+            if (isHost && evt == EVENT_OBJECT_SHOW && PlayerWindowAppeared != null)
+                PlayerWindowAppeared();
+            if (isHost || !TargetStillAlive())
+            {
+                SafeUpdate(true);
+                ScheduleSettle();
+            }
+            return;
+        }
         if (evt == EVENT_OBJECT_LOCATIONCHANGE)
         {
-            if (hwnd != window) return;
-            if (inMoveSize) return;
-            // Custom titlebar drags can emit rapid LOCATIONCHANGE bursts without MOVESIZESTART.
-            // Update region/size only if changed, hide caps during rapid bursts, restore smoothly on settle.
+            if (hwnd != window || inMoveSize) return;
+            if (!TargetStillAlive()) { SafeUpdate(true); return; }
             IntPtr prior = EnterPerMonitorDpi();
             try
             {
                 Rect rect;
-                if (GetWindowRect(window, out rect))
+                if (!GetWindowRect(window, out rect) || IsMinimizedOrTransient(window, rect))
                 {
-                    var sz = new Size(rect.Right - rect.Left, rect.Bottom - rect.Top);
-                    bool moved = rect.Left != lastBounds.Left || rect.Top != lastBounds.Top;
-                    bool resized = sz != appliedSize;
-                    if (moved && !resized && capsVisible)
-                    {
-                        lastBounds = rect;
-                        PositionCaps(rect);
-                        return;
-                    }
-                    if (resized)
-                    {
-                        HideCaps();
-                        settleTimer.Stop();
-                        settleTimer.Start();
-                        SafeUpdate(true);
-                        return;
-                    }
+                    // Minimizing/iconic transition: hide caps and NEVER clip window to 160x28!
+                    HideCaps();
+                    return;
                 }
+                var sz = new Size(rect.Right - rect.Left, rect.Bottom - rect.Top);
+                bool moved = rect.Left != lastBounds.Left || rect.Top != lastBounds.Top;
+                bool resized = sz != appliedSize;
+                if (!resized && capsVisible)
+                {
+                    if (moved) { lastBounds = rect; PositionCaps(rect); }
+                    return;
+                }
+                if (resized) HideCaps();
+                SafeUpdate(true);
+                ScheduleSettle();
             }
             finally { LeavePerMonitorDpi(prior); }
             return;
         }
         if (evt == EVENT_SYSTEM_FOREGROUND || evt == EVENT_OBJECT_REORDER)
         {
-            if (window != IntPtr.Zero && capsVisible && !inMoveSize)
+            if (evt == EVENT_SYSTEM_FOREGROUND && IsOrpheusHost(hwnd) && PlayerWindowAppeared != null)
+                PlayerWindowAppeared();
+            if (!TargetStillAlive())
+            {
+                if (evt == EVENT_SYSTEM_FOREGROUND) { SafeUpdate(true); ScheduleSettle(); }
+                else HideCaps();
+                return;
+            }
+            if (!inMoveSize)
             {
                 IntPtr prior = EnterPerMonitorDpi();
                 try
                 {
-                    if (!IsWindowVisible(window) || IsIconic(window)) HideCaps();
-                    else PositionCaps(lastBounds);
+                    Rect rect;
+                    if (!GetWindowRect(window, out rect) || IsMinimizedOrTransient(window, rect)) HideCaps();
+                    else if (capsVisible) PositionCaps(rect);
+                    else if (evt == EVENT_SYSTEM_FOREGROUND) { SafeUpdate(true); ScheduleSettle(); }
                 }
                 finally { LeavePerMonitorDpi(prior); }
             }
-            if (evt == EVENT_SYSTEM_FOREGROUND) SafeUpdate(false);
             return;
         }
         SafeUpdate(true);
@@ -346,8 +439,8 @@ sealed class PlayerCorners : IDisposable
             GetWindowThreadProcessId(cursor, out pid);
             if (pid == 0 || !Official(pid) || !IsWindowVisible(cursor)) continue;
             Rect r;
-            if (!GetWindowRect(cursor, out r)) continue;
-            long area = IsIconic(cursor) ? 0 : Math.Max(0L, r.Right - r.Left) * Math.Max(0L, r.Bottom - r.Top);
+            if (!GetWindowRect(cursor, out r) || IsMinimizedOrTransient(cursor, r)) continue;
+            long area = Math.Max(0L, r.Right - r.Left) * Math.Max(0L, r.Bottom - r.Top);
             if (best == IntPtr.Zero || area > bestArea)
             {
                 best = cursor;
@@ -682,11 +775,9 @@ sealed class PlayerCorners : IDisposable
                 owner = pid;
             }
             Rect rect;
-            if (!GetWindowRect(w, out rect)) { HideCaps(); return; }
+            if (!GetWindowRect(w, out rect) || IsMinimizedOrTransient(w, rect)) { HideCaps(); return; }
             var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
-            if (IsIconic(w) || !IsWindowVisible(w)) { HideCaps(); return; }
             if (IsZoomed(w) || bounds == Screen.FromHandle(w).Bounds) { Restore(); return; }
-            if (bounds.Width <= 0 || bounds.Height <= 0) { HideCaps(); return; }
 
             lastBounds = rect;
             int dpi = WindowDpi(w);
@@ -712,15 +803,44 @@ sealed class PlayerCorners : IDisposable
                     bool ours = has && applied != IntPtr.Zero && EqualRgn(applied, current);
                     if (!ours)
                     {
-                        if (original != null) original.Dispose();
-                        original = has ? Region.FromHrgn(current) : null;
-                        originalSize = bounds.Size;
+                        bool validOriginal = false;
+                        if (has)
+                        {
+                            Rect rbox;
+                            if (GetRgnBox(current, out rbox) != 0)
+                            {
+                                int rw = rbox.Right - rbox.Left;
+                                int rh = rbox.Bottom - rbox.Top;
+                                // Never capture a stale minimized/transient region (e.g. 160x28) as original!
+                                validOriginal = rw >= bounds.Width - 24 && rh >= bounds.Height - 24;
+                            }
+                        }
+                        if (validOriginal)
+                        {
+                            if (original != null) original.Dispose();
+                            original = Region.FromHrgn(current);
+                            originalSize = bounds.Size;
+                        }
+                        else if (!has)
+                        {
+                            if (original != null) { original.Dispose(); original = null; }
+                        }
                     }
                     double radiusPx = CornerRadiusDip * dpi / 96.0;
                     IntPtr squircle = CreateSquircleRgn(bounds.Width, bounds.Height, radiusPx + InnerRgnExtraRadius, CornerSmooth);
                     if (squircle == IntPtr.Zero) return;
                     IntPtr baseRegion = OriginalAt(bounds.Size);
-                    if (baseRegion != IntPtr.Zero) { CombineRgn(squircle, squircle, baseRegion, 1); DeleteObject(baseRegion); }
+                    if (baseRegion != IntPtr.Zero)
+                    {
+                        Rect bbox;
+                        if (GetRgnBox(baseRegion, out bbox) != 0 &&
+                            (bbox.Right - bbox.Left) >= bounds.Width - 24 &&
+                            (bbox.Bottom - bbox.Top) >= bounds.Height - 24)
+                        {
+                            CombineRgn(squircle, squircle, baseRegion, 1);
+                        }
+                        DeleteObject(baseRegion);
+                    }
                     CombineRgn(current, squircle, IntPtr.Zero, 5);
                     if (SetWindowRgn(w, squircle, redraw) == 0) { DeleteObject(squircle); return; }
                     if (applied != IntPtr.Zero) DeleteObject(applied);
@@ -762,7 +882,19 @@ sealed class PlayerCorners : IDisposable
             RestoreAttribute(34, unchecked((int)0xfffffffe), ref oldBorder);
             RestoreAttribute(33, 1, ref oldCorner);
             IntPtr current = CreateRectRgn(0, 0, 0, 0);
-            if (GetWindowRgn(window, current) != 0 && EqualRgn(current, applied))
+            bool hasCurrent = GetWindowRgn(window, current) != 0;
+            bool shouldRestore = hasCurrent && (EqualRgn(current, applied) || IsZoomed(window));
+            if (!shouldRestore && hasCurrent)
+            {
+                Rect cbox;
+                if (GetRgnBox(current, out cbox) != 0 &&
+                    (cbox.Right - cbox.Left) == appliedSize.Width &&
+                    (cbox.Bottom - cbox.Top) == appliedSize.Height)
+                {
+                    shouldRestore = true;
+                }
+            }
+            if (shouldRestore)
             {
                 Size size = appliedSize;
                 if (!IsIconic(window))
@@ -771,7 +903,7 @@ sealed class PlayerCorners : IDisposable
                     if (GetWindowRect(window, out rect) && rect.Right > rect.Left && rect.Bottom > rect.Top)
                         size = new Size(rect.Right - rect.Left, rect.Bottom - rect.Top);
                 }
-                IntPtr saved = OriginalAt(size);
+                IntPtr saved = IsZoomed(window) ? IntPtr.Zero : OriginalAt(size);
                 if (SetWindowRgn(window, saved, true) == 0 && saved != IntPtr.Zero) DeleteObject(saved);
             }
             DeleteObject(current);

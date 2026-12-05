@@ -1,7 +1,8 @@
 /**
- * [INPUT]: 当前用户的 Dock、LaunchAgents、本包签名资源与 NodeRuntime 校验。
- * [OUTPUT]: 部署带日志的监听器，校验 Node、客户端脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。安装失败时回收本次创建的空日志目录。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录及普通专用日志，保留日志软链和专用 Node 运行环境。
+ * [INPUT]: 当前用户的 Dock、LaunchAgents 与本包签名资源。
+ * [OUTPUT]: 部署带日志的监听器，登录项只传监听器路径。校验 attach-player、页面脚本与签名。health 只读查询已识别且正在运行的登录项。查询失败时保留现有注册与部署。最近项写入失败时仅在列表仍匹配本次写入的情况下还原。安装失败时回收本次创建的空日志目录。回滚保留原始错误。remove 在官方应用缺失时保留固定项，并清理部署、自动更新暂存目录、1.1.0 及更早版本下载的 Node 运行环境及普通专用日志，保留日志软链。
  * [POS]: 发布后台副本，固定网易云，清除重复的最近入口。未固定时保留一个最近入口。watch-player 监听启动事件。install 把原名 HyperLyrics 的部署迁移到 MeloLyrics.app。
+ *        1.1.0 及更早的登录项带 Node 与脚本两个参数。existingAgent 仍认这种格式，install 改写为单参数。
  *        official-path 供安装和 Finder 查询唯一的官方宿主。Dock 沿用该路径。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -26,7 +27,8 @@ let home = fm.homeDirectoryForCurrentUser
 let support = home.appendingPathComponent("Library/Application Support/" + launcherID, isDirectory: true)
 let installed = support.appendingPathComponent("MeloLyrics.app", isDirectory: true)
 let watcher = installed.appendingPathComponent("Contents/MacOS/watch-player")
-let client = installed.appendingPathComponent("Contents/Resources/apply-fonts.mjs")
+let attacher = installed.appendingPathComponent("Contents/MacOS/attach-player")
+let page = installed.appendingPathComponent("Contents/Resources/page.js")
 let agent = home.appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
 let logs = home.appendingPathComponent("Library/Logs/MeloLyrics", isDirectory: true)
 let logFile = logs.appendingPathComponent("watch.log")
@@ -86,9 +88,7 @@ func legacyRelease(_ url: URL) -> Bool {
            info["CFBundleDisplayName"] as? String == "HyperLyrics" && info["CFBundleShortVersionString"] as? String == "1.0.0"
 }
 func makeAgent() throws -> Data {
-    guard let node = NodeRuntime.find(preferred: ProcessInfo.processInfo.environment["MELOLYRICS_NODE"], support: support)
-    else { throw Failure("需要 Node.js 22 或更新版本。") }
-    return try plistData(["Label":label, "ProgramArguments":[watcher.path, node, client.path],
+    try plistData(["Label":label, "ProgramArguments":[watcher.path],
                           "StandardOutPath":logFile.path, "StandardErrorPath":logFile.path, "LimitLoadToSessionType":"Aqua",
                           "RunAtLoad":true, "KeepAlive":["SuccessfulExit":false], "ThrottleInterval":10] as Plist)
 }
@@ -397,11 +397,12 @@ func uninstall(pin target: URL?, includingLegacy: Bool = false) throws {
         throw rollback.result(error)
     }
 }
-// 专用 Node 运行环境 runtime/ 不在清理范围。卸载后重新部署直接复用，不再下载。
+// runtime/ 是 1.1.0 及更早版本由 Install.command 下载的 Node。1.1.1 起不再需要，随部署一并清理。
 func deployedFiles() throws -> [URL] {
     let updates = support.appendingPathComponent("update")
+    let runtime = support.appendingPathComponent("runtime")
     var files: [URL] = []
-    for url in [installed, updates] {
+    for url in [installed, updates, runtime] {
         guard let actual = try fileType(url) else { continue }
         guard actual == .typeDirectory else {
             throw Failure("部署路径的文件类型已改变，已保留：" + url.path)
@@ -467,11 +468,11 @@ func main() throws {
         guard let config = try existingAgent(), try watchJob(config: config) == .running, try signature(installed) == signature(source) else {
             throw Failure("登录项或后台副本未通过校验。")
         }
-        guard let args = try parse(config)["ProgramArguments"] as? [String], args.count == 3, args[0] == watcher.path, NodeRuntime.usable(args[1])
-        else { throw Failure("登录项中的 Node.js 路径或版本已失效，请重新运行 Install.command。") }
-        guard args[2] == client.path, try fileType(client) == .typeRegular,
-              fm.isReadableFile(atPath: client.path) else {
-            throw Failure("登录项中的字体脚本路径无效或不可读，请重新运行 Install.command。")
+        guard try parse(config)["ProgramArguments"] as? [String] == [watcher.path]
+        else { throw Failure("登录项仍是旧版参数，请重新运行 Install.command。") }
+        guard fm.isExecutableFile(atPath: attacher.path), try fileType(page) == .typeRegular,
+              fm.isReadableFile(atPath: page.path) else {
+            throw Failure("后台副本缺少 attach-player 或页面脚本，请重新运行 Install.command。")
         }
         let dockIndex = try checkPin(official)
         let recent = try recentTiles()

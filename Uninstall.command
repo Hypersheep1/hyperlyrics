@@ -1,6 +1,6 @@
 #!/bin/zsh
 # [INPUT]: 同目录的签名应用，或仓库源码经 build.zsh 构建的同版应用。
-# [OUTPUT]: 移除当前部署、原名 HyperLyrics 的部署和使用旧应用标识的早期部署，恢复官方 Dock 入口。保留专用 Node 运行环境，重新部署不再下载。
+# [OUTPUT]: 移除当前部署、原名 HyperLyrics 的部署和使用旧应用标识的早期部署，恢复官方 Dock 入口。一并删除 1.1.0 及更早版本下载的 Node 运行环境。
 # [POS]: Finder 卸载入口。签名校验通过后解除应用的下载隔离，再由 single-dock 校验路径并执行清理。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -eu
@@ -22,4 +22,3 @@ fi
 /usr/bin/xattr -dr com.apple.quarantine "$app"
 "$app/Contents/MacOS/single-dock" remove
 print '已卸载 MeloLyrics。你可以继续听歌，完全退出网易云时，本次加载的 MeloLyrics 会一并退出。'
-print '部署时下载的 Node.js 已保留，重新部署不需要再下载。README「卸载并恢复原版」一节写有删除方法。'
