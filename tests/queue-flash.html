@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 回环运行器提供正式注入源码。假宿主提供先挂载的队列外壳和迟到内容。
-  [OUTPUT]: 逐帧检查队列外壳的颜色与可见区域。验证慢挂载取消、其他侧栏及原版对照。
+  [OUTPUT]: 逐帧检查空壳是否可见。宿主外壳带底色、背景模糊和阴影，任一项露出都算闪帧。验证慢挂载取消、其他侧栏及原版对照。
   [POS]: 使用浏览器实际样式和几何，在离线页面通过定制视图键触发宿主队列。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -12,7 +12,7 @@
 body {margin:0;background:#161921;}
 .SideSheetWrapper_fixture {position:fixed;inset:0;z-index:8;pointer-events:none;}
 .cmd-sidesheet-inner {position:absolute;right:0;top:50px;width:170px;height:200px;background:rgba(255,255,255,.8);border-radius:14px;
-  pointer-events:auto;animation:host-enter 120ms ease-out both;}
+  -webkit-backdrop-filter:blur(40px);backdrop-filter:blur(40px);box-shadow:0 8px 24px #0006;pointer-events:auto;animation:host-enter 120ms ease-out both;}
 @keyframes host-enter {from {transform:translateX(105%)} to {transform:none}}
 @media(prefers-reduced-motion:reduce) {.cmd-sidesheet-inner {animation:none}}
 </style>
@@ -68,7 +68,7 @@ function sample() {
   const covered=r.width>0 && r.height>0 && r.right>0 && r.left<innerWidth && r.bottom>0 && r.top<innerHeight &&
     style.display!=='none' && style.visibility==='visible' && Number(style.opacity)>.01 && Number(getComputedStyle(wrapper).opacity)>.01;
   return {phase:wrapper.querySelector('#page_pc_playlist')?'content':'shell',color:style.backgroundColor,
-    visible:covered,rect:[r.x,r.y,r.width,r.height].map(Math.round)};
+    backdrop:style.backdropFilter,shadow:style.boxShadow,visible:covered,rect:[r.x,r.y,r.width,r.height].map(Math.round)};
 }
 async function until(predicate,ms=1200) {
   const deadline=performance.now()+ms;
@@ -85,9 +85,10 @@ async function record(name,root) {
   check(root.querySelector('#page_pc_playlist'),name+' 假宿主未挂载内容');
   const empty=frames.filter(frame=>frame.phase==='shell');
   check(empty.length>=2,name+' 未采到内容缺席的逐帧外壳');
-  const white=empty.filter(frame=>frame.visible && frame.color==='rgba(255, 255, 255, 0.8)').length;
-  cases[name]={frames,emptyFrames:empty.length,whiteFrames:white};
-  return white;
+  // 空壳透明底仍会绘制背景模糊与阴影。可见即闪帧。
+  const flash=empty.filter(frame=>frame.visible).length;
+  cases[name]={frames,emptyFrames:empty.length,flashFrames:flash};
+  return flash;
 }
 try {
   document.body.classList.add('vinyl-mode');
@@ -135,7 +136,7 @@ try {
   check(!wrapper.querySelector('[data-hl-queue-shell]'),'原版残留空壳标记');
   const originalFlash=await record('original',wrapper);
   check(originalFlash>0 && otherStyle()===initial,'原版没有保留宿主侧栏展示');
-  check(!normalFlash && !slowFlash,'定制队列白帧：普通 '+normalFlash+'，慢挂载取消 '+slowFlash);
+  check(!normalFlash && !slowFlash,'定制队列空壳闪帧：普通 '+normalFlash+'，慢挂载取消 '+slowFlash);
   result.dataset.status='passed';
   result.textContent=JSON.stringify({cases,opens,closes});
 } catch(error) {

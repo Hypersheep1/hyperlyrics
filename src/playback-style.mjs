@@ -1,6 +1,6 @@
 /**
  * [INPUT]: apply-fonts.mjs 提供本机系统图标的数据 URL。
- * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。已标记的队列空壳只清背景。保留原生队列锚点的几何并移出定制布局的焦点顺序。缺少图集时保留原生图标，自定义键显示文字或符号。
+ * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。已标记的队列空壳整体隐藏，宿主背景模糊和阴影不露出。保留原生队列锚点的几何并移出定制布局的焦点顺序。缺少图集时保留原生图标，自定义键显示文字或符号。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
  *        已挂载队列放行宿主标题栏拖窗，其余区域保留原生侧栏点击。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -355,9 +355,10 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
 
     /* ============ 右栏播放列表 ============ */
     /* 网易云侧栏改放到右栏：透明底、淡入上移，遮罩不拦截点击。几何由 refreshViews 写入 body。
-       队列内容挂载后才定位侧栏。队列打开期间的空壳保留宿主几何，只清表面底色。 */
+       队列内容挂载后才定位侧栏。队列打开期间的空壳整体隐藏：
+       透明底仍会绘制宿主的 160px 背景模糊和阴影，约 100 毫秒的毛玻璃会从右侧滑入。 */
     body.vinyl-mode[data-hl-queue-frame] .cmd-sidesheet-right[data-hl-queue-shell] > .cmd-sidesheet-inner {
-      background-color:transparent!important;}
+      visibility:hidden!important;}
     body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-mask {
       background:transparent!important;pointer-events:none!important;}
     body.vinyl-mode[data-hl-queue-frame] [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner {
