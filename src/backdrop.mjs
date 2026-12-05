@@ -216,7 +216,7 @@ export function installBackdrop(createBeatTap, host = createHostAdapter(), repor
         return;
       }
       reportedFailure = false;
-      if (canvas.hidden) canvas.hidden = false;
+      if (canvas.hidden) { canvas.hidden = false; window.dispatchEvent(new Event('hl-corner-colors-dirty')); }
       if (page && !page.hasAttribute('data-hl-painted')) page.setAttribute('data-hl-painted','');
       if (!reduced.matches || t < 1) schedule();
     }
@@ -224,6 +224,8 @@ export function installBackdrop(createBeatTap, host = createHostAdapter(), repor
       pause();
       lastDraw = undefined; painted = false; canvas.hidden = true;
       page?.removeAttribute('data-hl-painted');
+      window.__hlBackdropCorners = null;
+      window.dispatchEvent(new Event('hl-corner-colors-dirty'));
     }
     function lost(event) {
       event.preventDefault();
@@ -238,7 +240,9 @@ export function installBackdrop(createBeatTap, host = createHostAdapter(), repor
     canvas.addEventListener('webglcontextlost',lost);
     canvas.addEventListener('webglcontextrestored',restored);
     function resizeCanvas() {
-      const width = Math.max(64,Math.round(layout.clientWidth*SCALE)), height = Math.max(64,Math.round(layout.clientHeight*SCALE));
+      const cw = Math.max(1, layout.clientWidth), ch = Math.max(1, layout.clientHeight);
+      const scale = Math.min(SCALE, 384 / Math.max(cw, ch));
+      const width = Math.max(64, Math.round(cw * scale)), height = Math.max(64, Math.round(ch * scale));
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
     }
@@ -257,6 +261,20 @@ export function installBackdrop(createBeatTap, host = createHostAdapter(), repor
         const pixels = sampleCover(image);
         if (!pixels) { nativeBackground(); return; }
         renderer.upload(pixels);
+        const shadeCorner = (idx, isBottom) => {
+          let r = pixels.data[idx * 4] / 255, g = pixels.data[idx * 4 + 1] / 255, b = pixels.data[idx * 4 + 2] / 255;
+          const lum = r * 0.299 + g * 0.587 + b * 0.114;
+          r = lum + (r - lum) * 1.18; g = lum + (g - lum) * 1.18; b = lum + (b - lum) * 1.18;
+          const sh = (isBottom ? 0.74 : 0.62) * 0.86;
+          const tR = isBottom ? 0.047 : 0, tG = isBottom ? 0.031 : 0, tB = isBottom ? 0.027 : 0;
+          return [
+            Math.round(Math.max(0, Math.min(1, r * (1 - sh) + tR * sh)) * 255),
+            Math.round(Math.max(0, Math.min(1, g * (1 - sh) + tG * sh)) * 255),
+            Math.round(Math.max(0, Math.min(1, b * (1 - sh) + tB * sh)) * 255)
+          ];
+        };
+        window.__hlBackdropCorners = [shadeCorner(0, false), shadeCorner(3, false), shadeCorner(12, true), shadeCorner(15, true)];
+        window.dispatchEvent(new Event('hl-corner-colors-dirty'));
         // 首帧直接显示新封面，之后的换歌交叉淡变。
         changedAt = painted && !reduced.matches ? performance.now() : -1e9;
         painted = true;

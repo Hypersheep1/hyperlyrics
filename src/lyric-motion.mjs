@@ -2,6 +2,7 @@
  * [INPUT]: lyric-style.mjs 提供舞台样式。host.mjs 提供宿主适配表。网易云提供歌词、播放时钟、载入状态和 YRC 字词时间戳。word-emphasis.mjs 提供整行填色。
  * [OUTPUT]: installLyricMotion 接收逐词工厂、宿主适配表、样式函数与失败上报。帧异常上报，重复失败按半秒重试。挂载逐词填色与错峰抬升的歌词。前奏保留键盘入口。焦点离开舞台时开始回位。点击即定位，停滚 1.5 秒后自动跟随当前行。向背景提供逐曲节拍所用的播放时钟。恢复播放时重设外推起点。暂停时容许滑块量化误差，主动拖动直接读取滑块。
  * [POS]: 播放页按帧绘制，歌词淡出后在暂停时跳过逐词绘制，离开后每半秒探测一次。逐词记录按原文与最近的原生行配对。希腊语两种小写 sigma 使用同一匹配键。播放时钟决定选中行。仅排版时读取舞台高度。点击与双向回位共用弹簧曲线。
+ *           Windows 记录舞台是否有歌词，字体设置改变时重新测量字形。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
@@ -15,7 +16,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   }
   const sheet = document.createElement('style');
   sheet.id = 'hl-motion-style';
-  sheet.textContent = style();
+  sheet.textContent = style(host.windows);
   document.head.append(sheet);
   const normalize = s => s.toLowerCase().replaceAll('ς','σ').replace(/[^\p{L}\p{N}\p{M}]/gu,'');
   const creditLabel=/^\s*(?:作[词詞曲]|[词詞]曲|[编編][曲词詞]|制作人?|制作团队|制作统筹|混音(?:工程师)?|母带(?:工程师)?|录音(?:工程师)?|监制|出品人|演唱|人声|vocal(?:s)?|lyrics(?:\s+by)?|written\s+by|compos(?:er|ed\s+by)|produc(?:er|ed\s+by)|arrang(?:er|ed\s+by)|mixed\s+by|mastered\s+by)\s*[:：]/i;
@@ -106,7 +107,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       entries.push({...part,restAfter:Math.max(0,next-part.at-part.duration),text:chars.slice(start,pos).join('')});
     }
     if(!entries.length) return;
-    const paint=createWordEmphasis(layer,entries);
+    const paint=createWordEmphasis(layer,entries,undefined,host.windows);
     paragraph.classList.add('hl-singing');
     paragraph.replaceChildren(layer);
     overlay=layer;
@@ -134,6 +135,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     return i===36 ? 1 : Number((1-(1+t)*Math.exp(-t)).toFixed(5));
   });
   const seekEasing='linear('+spring.join(',')+')';
+  const supportsSpring=typeof CSS!=='undefined' && CSS.supports('animation-timing-function',seekEasing);
   function stopSeekMotion() {
     for(const animation of seekMotions.values()) animation.cancel();
     seekMotions.clear();
@@ -148,8 +150,11 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   function animateSeek(button,from,to,delay,startTime) {
     if(Math.abs(from-to)<.5) return;
     const move=y=>'translateY('+y+'px)';
-    const animation=button.animate([{transform:move(from)},{transform:move(to)}],
-      {id:'hl-lyric-seek',duration:seekDuration,easing:seekEasing,delay,fill:'backwards'});
+    // Older Chromium accepts the same curve as equally spaced transform keyframes.
+    const frames=supportsSpring ? [{transform:move(from)},{transform:move(to)}] :
+      spring.map(progress=>({transform:move(from+(to-from)*progress)}));
+    const animation=button.animate(frames,
+      {id:'hl-lyric-seek',duration:seekDuration,easing:supportsSpring?seekEasing:'linear',delay,fill:'backwards'});
     if(startTime!=null) animation.startTime=startTime;
     seekMotions.set(button,animation);
     animation.onfinish=()=>{
@@ -247,6 +252,11 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   }
   let inkRevision=0;
   document.fonts?.addEventListener('loadingdone',()=>{inkRevision++;geometryDirty=true;fitVisibleHighlight();});
+  if(host.windows) window.addEventListener('hl-lyric-font-change',()=>{
+    inkRevision++;
+    geometryDirty=true;
+    fitVisibleHighlight();
+  });
   function leaveKeyboardBrowse(event) {
     if(manualUntil===Infinity && !event.currentTarget.contains(event.relatedTarget)) manualUntil=performance.now();
   }
@@ -258,6 +268,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     stopSeekMotion();
     cancelReturn();
     stage?.removeEventListener('focusout',leaveKeyboardBrowse);
+    if(host.windows) stage?.parentElement?.removeAttribute('data-hl-lyric-stage');
     stage?.remove();
     stage=strip=sourceList=null;
     entries=[];timeline=[];visible.clear();
@@ -427,7 +438,9 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
           button.classList.add('hl-offscreen');
           button.tabIndex=-1;
           for(const line of text) {
-            const p=document.createElement('p');p.textContent=line;button.append(p);
+            const p=document.createElement('p');
+            if(host.windows && /\p{Script=Han}/u.test(line)) p.setAttribute('data-hl-han','');
+            p.textContent=line;button.append(p);
           }
           entry={button,text};
         }
@@ -464,6 +477,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
           else if(old!==button) old.replaceWith(button);
         }
         while(strip.children.length>entries.length) strip.lastElementChild.remove();
+        if(host.windows) stage.parentElement.toggleAttribute('data-hl-lyric-stage',entries.length>0);
         index=-2;width=0;
       }
       dirty=false;
@@ -473,6 +487,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
     // 时钟与原生选中行都缺席时保持当前行，不回到首行。
     if(next<0 && index>=0 && !Number.isFinite(time)) next=index;
     // 收起时舞台无尺寸，等展开后按实际尺寸排版。
+    if(manualUntil===Infinity && !stage.contains(document.activeElement)) manualUntil=now;
     const resume=manualUntil && now>=manualUntil;
     if((resume || geometryDirty || next!==index) && stage.clientHeight) {
       if(resume) followCurrent(next,now); else show(next);
@@ -600,7 +615,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       const edgeDistance=Math.min(rowY,height-rowY)/Math.max(1,height*.25);
       const edge=Math.max(0,Math.min(1,1-edgeDistance));
       const blur=Math.min(.15,.04+.022*distance+(i<next?.015:0))+.17*edge*edge*(3-2*edge);
-      button.style.setProperty('--hl-defocus',distance?blur.toFixed(3)+'em':'0px');
+      button.style.setProperty('--hl-defocus',distance?'calc('+blur.toFixed(4)+' * var(--hl-size))':'0px');
     }
     visible=visibleNow;
     if(animate && !seekMotions.size) stage.removeAttribute('data-seek-motion');
@@ -674,7 +689,7 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       playing:isPlaying(playing),
       feature:snapshot.playingList?.resourcedownBeat?.[id] };
   };
-  let layout, idleTimer, hiddenStage, shown=true;
+  let layout, idleTimer, hiddenStage, shown=true, rafId=0, storeWakeUnsub, cachedPanel, cachedFooter, cachedMiddle;
   const viewport=new ResizeObserver(([entry])=>{
     if(entry.target!==layout) return;
     shown=entry.contentRect.width>0 && entry.contentRect.height>0;
@@ -682,12 +697,18 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
   });
   function wake() {
     clearTimeout(idleTimer);idleTimer=0;
-    requestAnimationFrame(tick);
+    if(!rafId && !document.hidden) rafId=requestAnimationFrame(tick);
+  }
+  if(host.windows) {
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden) wake();});
+    for(const evt of ['wheel','pointerdown','keydown','input'])
+      document.addEventListener(evt,()=>{if(idleTimer) wake();},{capture:true,passive:true});
   }
   new MutationObserver(()=>{hiddenStage=null;if(idleTimer) wake();})
     .observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-hl-layout','data-hl-view']});
   let frameFailed=false;
   function tick(now) {
+    rafId=0;
     try {
       frame(now);
       frameFailed=false;
@@ -698,11 +719,13 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
         return;
       }
       frameFailed=true;
-      requestAnimationFrame(tick);
+      rafId=requestAnimationFrame(tick);
       report('lyric-motion',error);
     }
   }
   function frame(now) {
+    if(idleTimer) return;
+    if(host.windows && document.hidden) return;
     if(pendingSize && stage) {const size=pendingSize;pendingSize=null;show(index,size);}
     const inspect=now-lastCheck>=32 || (lastCheck<manualUntil && now>=manualUntil);
     if(inspect) {
@@ -711,18 +734,25 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       const next=layouts.length<2?layouts[0]:Array.from(layouts).reverse().find(el=>el.clientWidth && el.clientHeight);
       if(next!==layout) {
         viewport.disconnect();
-        layout=next;shown=true;
+        layout=next;shown=!layout || Boolean(layout.clientWidth && layout.clientHeight);
+        cachedPanel=cachedFooter=cachedMiddle=null;
         if(layout) viewport.observe(layout);
       }
       if(layout && !shown) {idleTimer=setTimeout(wake,500);return;}
-      const panel=layout?.querySelector(host.panel) || layout?.querySelector(host.list);
-      const footer=layout?.closest(host.page)?.querySelector('.page-footer');
-      const source=panel || footer?.querySelector('.middle');
+      if(!cachedPanel?.isConnected) cachedPanel=layout?.querySelector(host.panel) || layout?.querySelector(host.list);
+      if(!cachedFooter?.isConnected) { cachedFooter=layout?.closest(host.page)?.querySelector('.page-footer'); cachedMiddle=null; }
+      if(!cachedMiddle?.isConnected) cachedMiddle=cachedFooter?.querySelector('.middle');
+      const panel=cachedPanel, footer=cachedFooter;
+      const source=panel || cachedMiddle;
       if(source!==clockNode || (source && (!store || (panel && !subscription)) && now-lastConnect>=1000)) {
         lastConnect=now;
-        connect(source,footer?.querySelector('.middle'));
+        connect(source,cachedMiddle);
+        if(host.windows) {
+          storeWakeUnsub?.();storeWakeUnsub=null;
+          if(store?.subscribe) storeWakeUnsub=store.subscribe(()=>{if(idleTimer) wake();});
+        }
       }
-      range=footer?.querySelector(host.rail+' input[type="range"]');
+      if(!range?.isConnected) range=footer?.querySelector(host.rail+' input[type="range"]');
     }
     const playing=store?.getState?.().playing;
     if(inspect && String(playing?.resourceTrackId||'')!==track) changeTrack(String(playing?.resourceTrackId||''));
@@ -740,7 +770,11 @@ export function installLyricMotion(createWordEmphasis, host = createHostAdapter(
       const frozen=stage?.hasAttribute('data-live-resize');
       paintWords(time,frozen?wrapWidth:width,frozen?wrapHeight:height,inkRevision);
     }
-    requestAnimationFrame(tick);
+    if(host.windows && playing?.playingState!==2 && !returning && !pendingSeek && !manualUntil && !seekMotions.size && !dirty && !geometryDirty && !pendingSize) {
+      idleTimer=setTimeout(wake,250);
+      return;
+    }
+    rafId=requestAnimationFrame(tick);
   }
-  requestAnimationFrame(tick);
+  rafId=requestAnimationFrame(tick);
 }

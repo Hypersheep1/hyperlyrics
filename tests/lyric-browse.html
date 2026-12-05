@@ -11,7 +11,7 @@
 <pre id="result">正在检查上下滚动及回位…</pre>
 <script type="module">
 import { createHostAdapter } from '../src/host.mjs';
-import { hostSource, lyricMotionCall } from '../src/page-modules.mjs';
+import { lyricMotionCall } from '../src/page-modules.mjs';
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -52,7 +52,13 @@ async function browse(distance) {
         if (action.type === 'playing/setPlayingPosition') {range.value = action.payload.duration; seeks++;}
       }
     }}};
-    win.Function('location', 'const host='+hostSource+';'+lyricMotionCall('undefined'))({protocol:'orpheus:'});
+    // Exercise the Windows CEF 91 path in the regular browser matrix as well.
+    const oldEngine = distance === 320 || !win.CSS.supports('animation-timing-function','linear(0,1)');
+    const supports = win.CSS.supports.bind(win.CSS);
+    if (oldEngine) win.CSS.supports = (property,value) =>
+      property === 'animation-timing-function' && value.startsWith('linear(') ? false : supports(property,value);
+    const host = {...createHostAdapter(), windows:oldEngine};
+    win.Function('location','host',lyricMotionCall('undefined'))({protocol:'orpheus:'},host);
     const paint = () => new Promise(resolve => win.requestAnimationFrame(resolve));
     await paint();
     await paint();
@@ -124,6 +130,11 @@ async function browse(distance) {
       check(seeks === 1 && range.value === target.dataset.time, '点击歌词没有准确提交一次定位');
       if (!reduced) {
         const delay = button => button.getAnimations().find(a => a.id === 'hl-lyric-seek')?.effect.getTiming().delay;
+        if (oldEngine) {
+          const effect=target.getAnimations().find(a=>a.id==='hl-lyric-seek')?.effect;
+          check(effect?.getTiming().easing==='linear' && effect.getKeyframes().length===37,
+            '旧内核没有使用原点击曲线的全部采样点');
+        }
         const before = delay(target.previousElementSibling), after = delay(target.nextElementSibling);
         check((after - before) * direction > 0, '点击动画的传播方向与屏上位移相反');
       }

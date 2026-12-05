@@ -2,9 +2,10 @@
  * [INPUT]: lyric-motion.mjs 传入原文片段、逐词时标和播放位置。仅有行时标时传入行起点。
  * [OUTPUT]: createWordEmphasis 返回当前行的填色与字形绘制函数。只有慢唱段发光，实唱越久光晕越强。
  * [POS]: 原文决定换行和字距。容器有尺寸后才缓存测量。连续波前决定颜色，独立的起落曲线决定字形姿态。慢唱段相邻字重叠升起，形成连续的波。
+ *        字素取末项使用 Chromium 91 支持的数组索引。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-export function createWordEmphasis(layer, parts, lineStart) {
+export function createWordEmphasis(layer, parts, lineStart, solidInk=false) {
   const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   const clamp=x=>Math.max(0,Math.min(1,x));
   function ease(x) { const t=clamp(x); return t*t*(3-2*t); }
@@ -29,6 +30,14 @@ export function createWordEmphasis(layer, parts, lineStart) {
     const regular=(i+.4)/n+Math.min(.07,.39/n)*(.42+.58*i/(n-1));
     return regular+(held-regular)*stretch;
   }
+  function brightness(node, progress, directOpacity = false) {
+    const alpha=(.35+.65*ease(progress)).toFixed(3);
+    if(node.__hlAlpha!==alpha) {
+      node.__hlAlpha=alpha;
+      if(directOpacity) node.style.opacity=alpha;
+      else node.style.setProperty('--hl-ink-alpha',alpha);
+    }
+  }
   function makeRun(segments,slow) {
     const span=document.createElement('span');
     span.className=slow?'hl-phrase':'hl-word';
@@ -38,7 +47,11 @@ export function createWordEmphasis(layer, parts, lineStart) {
     if(reduced) return {paint(time){
       const fill=time<=start?'dim':time>=end?'lit':'partial';
       if(span.dataset.fill!==fill) span.dataset.fill=fill;
-      if(fill==='partial') span.style.setProperty('--lit',((time-start)/(end-start)*100).toFixed(2)+'%');
+      if(fill==='partial') {
+        const progress=(time-start)/(end-start);
+        if(solidInk) brightness(span,progress);
+        else span.style.setProperty('--lit',(progress*100).toFixed(2)+'%');
+      }
     }};
     let offset=0;
     const words=segments.map((part,index)=>{
@@ -73,7 +86,7 @@ export function createWordEmphasis(layer, parts, lineStart) {
       return {at:part.at,duration,glyphs,letters,sustained,growth,glow,rise};
     });
     const finish=Math.max(end,...words.flatMap(w=>w.letters.map(g=>Math.max(g.liftAt+w.duration*.82,g.riseAt+w.rise))));
-    let times=[],positions=[],speeds=[],interval=0,previous;
+    let times=[],positions=[],speeds=[],interval=0,previous,runWidth=0,featherWidth=0;
 
     function measure(box,font,leading) {
       const range=document.createRange(),node=span.firstChild,placements=[];
@@ -100,6 +113,7 @@ export function createWordEmphasis(layer, parts, lineStart) {
       };
       const cjk=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(node.data);
       const feather=Math.min(total*.48,font*(cjk ? .9 : .24));
+      runWidth=total;featherWidth=feather;
       times=[];positions=[];interval=0;previous=undefined;
       function knot(t,x) {
         if(times.length && t<=times[times.length-1]) return;
@@ -110,7 +124,7 @@ export function createWordEmphasis(layer, parts, lineStart) {
         if(!w.sustained) continue;
         // 每个字只在字形中心落一个时标。波前在字间连续推进，不再冲过字形后停在字距里。
         for(const g of w.letters) knot(g.litAt,g.left+g.width/2);
-        if(w===words[words.length-1]) knot(Math.min(end,w.letters.at(-1).litAt+160),total+feather);
+        if(w===words[words.length-1]) knot(Math.min(end,w.letters[w.letters.length-1].litAt+160),total+feather);
       }
       knot(end,total+feather);
       // 单调三次插值在相邻时标共用切线。换词和跨字时保持连续速度。
@@ -159,6 +173,7 @@ export function createWordEmphasis(layer, parts, lineStart) {
       previous=time;
       if(!speeds.length) {
         if(fill==='partial') {
+          if(solidInk) {brightness(span,(time-start)/(end-start));return;}
           const value=((time-start)/(end-start)*100)+'%';
           span.style.setProperty('--hl-front',value);span.style.setProperty('--lit',value);
         }
@@ -170,7 +185,18 @@ export function createWordEmphasis(layer, parts, lineStart) {
         const dt=times[interval+1]-times[interval],t=clamp((time-times[interval])/dt),u=1-t;
         const x=positions[interval]+(positions[interval+1]-positions[interval])*ease(t)
           +dt*t*u*(u*speeds[interval]-t*speeds[interval+1]);
-        span.style.setProperty('--hl-front',(x*100).toFixed(3)+'%');
+        if(solidInk) {
+          const front=x*runWidth;
+          for(const w of words) for(const g of w.letters)
+            brightness(g.ink,(front-g.left+featherWidth)/(g.width+2*featherWidth),true);
+        } else span.style.setProperty('--hl-front',(x*100).toFixed(3)+'%');
+      } else if(solidInk) {
+        for(const w of words) for(const g of w.letters) {
+          if(g.ink.__hlAlpha!==undefined) {
+            g.ink.__hlAlpha=undefined;
+            g.ink.style.opacity='';
+          }
+        }
       }
       for(const w of words) for(const g of w.letters) {
         // 放大与光晕共用一条起落包络。放大只给重音，光晕只给慢唱，两者各自取幅度。
@@ -183,9 +209,12 @@ export function createWordEmphasis(layer, parts, lineStart) {
         const y=-(.063*lifted+.016*swell),scale=1+w.growth*swell;
         const transform='translateY('+y.toFixed(4)+'em) scale('+scale.toFixed(4)+')';
         if(g.pose!==transform) {g.pose=transform;g.ink.style.transform=transform;}
+        if(!w.glow) continue;
         const shine=(.24*w.glow*envelope*lifted).toFixed(3);
         if(g.shine===shine) continue;
         g.shine=shine;
+        const litGlow=Number(shine)>0;
+        if(solidInk) g.ink.toggleAttribute('data-glow',litGlow);
         g.ink.style.setProperty('--hl-halo',(envelope*(.08+.16*w.glow)).toFixed(3)+'em');
         g.ink.style.setProperty('--hl-glow',shine);
       }

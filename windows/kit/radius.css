@@ -1,0 +1,59 @@
+/**
+ * [INPUT]: 选择器取自 macOS 版 src/lyric-style.mjs 与 src/playback-style.mjs（worktree overnight-integration，1d6dd46）。
+ * [OUTPUT]: 圆角变量与全部圆角规则。.hl-squircle 元素额外使用 styles/squircle.js 的连续曲率遮罩。
+ * [POS]: 圆角的唯一来源。数值与 macOS 版一致；仿 macOS 系统控件的三项在注释中给出 Windows 11 对应值。
+ * [PROTOCOL]: Update this header on change, then check CLAUDE.md
+ */
+
+/* ============ 变量 ============ */
+:root {
+  --hl-radius-cover-sm:5px;     /* 队列封面 42×42 */
+  --hl-radius-item:6px;         /* 菜单项、焦点框 */
+  --hl-radius-line:10px;        /* 歌词行 */
+  --hl-radius-menu:12px;        /* 「更多」菜单。Windows 11 菜单为 8px */
+  --hl-radius-hover:14px;       /* 歌词行悬停底 */
+  --hl-radius-sheet:18px;       /* 队列面板。Windows 11 窗口为 8px */
+  --hl-radius-art-wide:2%;      /* 宽窗封面，随边长缩放 */
+  --hl-radius-art-tall:7%;      /* 纵向窗口封面 */
+  --hl-pill:999px;              /* 胶囊：进度条、音量条、标签 */
+  --hl-view-size:36px;          /* 玻璃视图键高度，同时是其圆角 */
+}
+
+/* ============ 歌词 ============ */
+.hl-stage .hl-line {border-radius:var(--hl-radius-line);}
+.hl-stage .hl-line::before {border-radius:var(--hl-radius-hover);}
+
+/* ============ 封面 ============ */
+[data-hl-layout] > .hl-artwork {border-radius:var(--hl-radius-art-wide);}
+[data-hl-layout="portrait"] > .hl-artwork {border-radius:var(--hl-radius-art-tall);}
+
+/* ============ 进度条与音量 ============ */
+[class^="VinylPageContainer_"][data-hl-player] .slider-vinyl .track {border-radius:var(--hl-pill);}
+.hl-volume input::-webkit-slider-runnable-track {border-radius:var(--hl-pill);}
+.hl-volume :is(input,button):focus-visible {border-radius:var(--hl-radius-item);}
+
+/* ============ 操作键与菜单 ============ */
+.hl-song-actions :is(summary,.hl-favorite) {border-radius:50%;}
+.hl-actions section {border-radius:var(--hl-radius-menu);}
+.hl-actions section button {border-radius:var(--hl-radius-item);}
+
+/* ============ 玻璃视图键与顶部标签 ============ */
+.hl-view-glass,[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group {border-radius:var(--hl-view-size);}
+.hl-view-glass::before,[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::before {border-radius:inherit;}
+.hl-views::after,.hl-view-glass button {border-radius:50%;}
+[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::after,
+[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab {border-radius:var(--hl-pill);}
+
+/* ============ 播放队列 ============ */
+/* 原选择器含 :has(#page_pc_playlist)，改为 playback-queue 写入的属性。 */
+body[data-hl-queue-frame] [class*="SideSheetWrapper_"][data-hl-win-queue] .cmd-sidesheet-inner {border-radius:var(--hl-radius-sheet)!important;}
+body[data-hl-queue-frame] #page_pc_playlist .cover {border-radius:var(--hl-radius-cover-sm);overflow:hidden;}
+body[data-hl-queue-frame] #page_pc_playlist .cover img {border-radius:var(--hl-radius-cover-sm)!important;}
+
+/* ============ 连续曲率（可选） ============ */
+/* 给元素加 hl-squircle 类，并设置 --hl-radius。Worklet 未注册时 paint() 无效，元素保留 border-radius。
+   遮罩会裁掉 box-shadow：阴影移到外层，改用 filter:drop-shadow()。胶囊与圆形无需加。 */
+.hl-squircle {--hl-smooth:.6;-webkit-mask-image:paint(hl-squircle);}
+[data-hl-layout] > .hl-artwork.hl-squircle {--hl-radius:2%;}
+[data-hl-layout="portrait"] > .hl-artwork.hl-squircle {--hl-radius:7%;}
+.hl-actions section.hl-squircle {--hl-radius:12px;}

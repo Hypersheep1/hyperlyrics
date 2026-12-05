@@ -3,12 +3,18 @@
  * [OUTPUT]: 导出 playbackStyle，生成播放页样式，覆盖原生进度条的绘制层。只定位包含队列内容的侧栏。队列规则只认 body[data-hl-queue-frame]，不依赖网易云延迟添加的 vinyl-mode。已标记的队列空壳整体隐藏，宿主背景模糊和阴影不露出。保留原生队列锚点的几何并移出定制布局的焦点顺序。缺少图集时保留原生图标，自定义键显示文字或符号。
  * [POS]: playback.mjs 写入视图状态。顶部标签、翻译键与视图键共用玻璃样式。歌词与队列共用一个滑动选中圆。纵向窗口为封面、标签和底部控件分别留出空间。顶部标签与右上角模式键按 data-hl-near 显示。
  *        已挂载队列的外壳只在列表矩形内接收点击。左栏控件、标题栏和右下胶囊直接可用，点击列表外不关闭队列。
+ *        Windows CEF 使用可解析的焦点、队列、位移和播放图标状态规则，保留 Windows 原生窗口按钮。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-export function playbackStyle({ miniIcon, transport, speakers }) {
+export function playbackStyle({ miniIcon, transport, speakers, iconsCss, radiusCss }, windows = false) {
   // 队列规则只认 playback-queue.mjs 写入的 data-hl-queue-frame（定制布局已挂载且 pageState 为 opened）。
   // 网易云在播放页打开 1 秒后、指针离开顶栏 1 秒后才给 body 加 vinyl-mode，依赖它会让第一次队列露出原生白色侧栏。
   const queueScope = 'body[data-hl-queue-frame]';
+  const focus = windows ? ':focus-within' : ':has(:focus-visible)';
+  const queueHost = windows ? queueScope + ' .cmd-sidesheet[data-hl-win-queue]' :
+    queueScope + ':has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist)';
+  const queueSheet = queueScope + (windows ? ' [class*="SideSheetWrapper_"][data-hl-win-queue]' : ' [class*="SideSheetWrapper_"]:has(#page_pc_playlist)');
+  const uiFont = windows ? 'var(--hl-ui-font, system-ui)' : 'system-ui';
   const slider='[class^="VinylPageContainer_"][data-hl-player] .slider-vinyl';
   const miniStyle=miniIcon ? `
     [class^="MiniModeIconBar_"] [title="mini"] svg { visibility:hidden; }
@@ -27,12 +33,12 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       -webkit-mask-position:calc(var(--hl-symbol,0) * 100% / 12) center;}
     [class^="VinylPageContainer_"][data-hl-player] .middle .play-btn::after {
       --hl-symbol:1;width:clamp(25px,4.15vh,36px);height:clamp(25px,4.15vh,36px);background:rgba(255,255,255,.92);}
-    [data-hl-player] .middle .play-btn:has([aria-label="pause"])::after {--hl-symbol:2;}
+    [data-hl-player] .middle .play-btn${windows ? '[data-hl-pausing]' : ':has([aria-label="pause"])'}::after {--hl-symbol:2;}
     [data-hl-player] .middle [data-testid="tid_playbar_next_btn"]::after {--hl-symbol:3;}
     ` : '';
-  const transportFallback=transport ? '' : `
+  const transportFallback=(transport || iconsCss) ? '' : `
     .hl-song-actions :is(summary,.hl-favorite)::after,.hl-mode::after,.hl-view-glass button::after {
-      background:none;width:auto;height:auto;font:600 12px/1 system-ui;white-space:nowrap;}
+      background:none;width:auto;height:auto;font:600 12px/1 ${uiFont};white-space:nowrap;}
     .hl-actions summary::after {content:"⋯";}
     .hl-favorite::after {content:"☆";}
     .hl-favorite[aria-pressed="true"]::after {content:"★";}
@@ -43,12 +49,12 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     .hl-view-glass .hl-view-queue::after {content:"队列";width:auto;height:auto;}
     .hl-view-glass .hl-translation::after {content:"译";width:auto;height:auto;}
     `;
-  const speakerStyle=speakers ? `
+  const speakerStyle=iconsCss ? '' : speakers ? `
     .hl-volume button::after {-webkit-mask-image:url("${speakers}");-webkit-mask-size:300% 100%;
       -webkit-mask-repeat:no-repeat;-webkit-mask-position:left center;}
     ` : `
     .hl-volume button::after,.hl-volume button:last-child::after {
-      background:none;width:auto;height:auto;font:600 10px/1 system-ui;white-space:nowrap;}
+      background:none;width:auto;height:auto;font:600 10px/1 ${uiFont};white-space:nowrap;}
     .hl-volume button:first-child::after {content:"静音";}
     .hl-volume button[aria-pressed="true"]::after {content:"恢复";}
     .hl-volume button:last-child::after {content:"最大";}
@@ -60,7 +66,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       height:var(--hl-rail-height)!important;background:transparent!important;}
     [class^="VinylPageContainer_"][data-hl-player="portrait"] .slider-vinyl {--hl-rail-height:10px;}
     ${slider}::before,${slider}::after {
-      position:absolute;display:block!important;top:100%;width:auto!important;height:auto!important;background:none!important;margin-top:4px;color:#ffffff60;font:500 10px/1.2 system-ui;pointer-events:none;}
+      position:absolute;display:block!important;top:100%;width:auto!important;height:auto!important;background:none!important;margin-top:4px;color:#ffffff60;font:500 10px/1.2 ${uiFont};pointer-events:none;}
     ${slider}::before {left:0;content:attr(data-hl-elapsed);}
     ${slider}::after {right:0;content:attr(data-hl-remaining);}
     ${slider} .track {position:absolute;top:50%;left:0;width:100%!important;height:100%!important;
@@ -69,8 +75,8 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     ${slider} .track::before {content:"";display:block;height:100%;width:100%;transform:translateX(calc(var(--hl-seek-progress,var(--track-precent,0%)) - 100%));
       background:#ffffffa8;transition:background-color .32s ease-out;}
     ${slider}:is(:active,.dragging) .track::before {transform:translateX(calc(var(--track-precent,0%) - 100%))!important;}
-    ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track {height:200%!important;background:#ffffff73!important;}
-    ${slider}:is(:hover,.dragging,:has(:focus-visible)) .track::before {background:white;}
+    ${slider}:is(:hover,.dragging,${focus}) .track {height:200%!important;background:#ffffff73!important;}
+    ${slider}:is(:hover,.dragging,${focus}) .track::before {background:white;}
     ${slider} :is(.cache,.dots,.thumb,input[type="range"]) {opacity:0!important;}
     ${slider} .dots {position:absolute;inset:-6px 0;}
     @media (prefers-reduced-motion:reduce) {
@@ -78,6 +84,20 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     }
     .hl-layout-select { font:inherit; color:inherit; background:transparent; border:0;
       height:26px; cursor:pointer; margin-inline-start:8px; -webkit-app-region:no-drag; }
+    ${windows ? `
+    .hl-layout-select {
+      color:#ffffff!important;background-color:rgba(32,30,32,.78)!important;
+      border:1px solid rgba(255,255,255,.22)!important;border-radius:999px!important;
+      padding:0 10px!important;height:28px!important;font-size:13px!important;font-weight:500!important;
+      color-scheme:dark;outline:none;
+    }
+    .hl-layout-select:hover,.hl-layout-select:focus-visible {
+      background-color:rgba(48,45,48,.92)!important;border-color:rgba(255,255,255,.4)!important;
+    }
+    .hl-layout-select option {
+      background-color:#2b292b!important;color:#ffffff!important;
+    }
+    ` : ''}
     [class^="VinylPageContainer_"][data-hl-player] {
       --hl-top:9.66vh; --hl-art:min(56.7vh,44vw); --hl-left:calc(25vw - var(--hl-art)/2);
       --hl-meta:calc(var(--hl-top) + var(--hl-art) + 4.95vh);
@@ -151,7 +171,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     [class^="VinylPageContainer_"][data-hl-player] .middle {height:clamp(54px,11vh,96px)!important;}
     [class^="VinylPageContainer_"][data-hl-player] .middle :is([data-testid="tid_playbar_prev_btn"],.play-btn,[data-testid="tid_playbar_next_btn"]) {
       position:relative;width:44px!important;height:44px!important;min-width:0!important;overflow:visible;}
-    ${transportStyle}
+    ${iconsCss || transportStyle}
     .hl-mode,.hl-song-actions {display:none;}
     [data-hl-layout] .hl-song-actions {position:absolute;right:0;top:50%;transform:translateY(-50%);display:flex;
       align-items:center;gap:var(--hl-action-gap);z-index:5;-webkit-app-region:no-drag;}
@@ -171,7 +191,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       background:rgba(40,36,38,.55);-webkit-backdrop-filter:blur(40px) saturate(1.8);backdrop-filter:blur(40px) saturate(1.8);
       box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),0 10px 30px rgba(0,0,0,.3);}
     .hl-actions section button {display:block;position:relative;padding:4px 16px 4px 26px;width:100%;border:0;color:white;text-align:left;
-      background:transparent;font:400 13px/16px system-ui;border-radius:6px;cursor:pointer;}
+      background:transparent;font:400 13px/16px ${uiFont};border-radius:6px;cursor:pointer;}
     .hl-actions section button:is(:hover,:focus-visible) {background:#ffffff22;}
     .hl-actions section button:disabled {opacity:.55;background:none;cursor:default;}
     .hl-actions section hr {border:0;height:1px;margin:5px 10px;background:#ffffff26;}
@@ -193,7 +213,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     /* 右上角模式键与顶部标签一样靠近才显示，离开 0.7 秒后淡出。模式弹窗打开期间保持可见。 */
     [class^="VinylPageContainer_"][data-hl-player] .page-header .right.draggable {
       opacity:0;transition:opacity .16s ease .7s;}
-    [class^="VinylPageContainer_"][data-hl-player] .page-header .right.draggable:is([data-hl-near],:hover,:has(:focus-visible),:has([aria-expanded="true"])) {
+    [class^="VinylPageContainer_"][data-hl-player] .page-header .right.draggable:is([data-hl-near],:hover,${focus}${windows ? ',[data-hl-expanded]' : ',:has([aria-expanded="true"])'}) {
       opacity:1;transition:opacity .22s ease;}
     [class^="VinylPageContainer_"][data-hl-player="portrait"] .vinyl-page-bar-wrapper>.middle {
       grid-template-columns:repeat(3,minmax(0,1fr));width:min(100%,42.5vh);height:25.2vh!important;align-items:center; }
@@ -228,7 +248,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       transition:height .32s cubic-bezier(.22,.72,.28,1);}
     .hl-volume input:is(:hover,:active,:focus-visible) {--hl-volume-fill:#fff;--hl-volume-rest:#ffffff73;}
     .hl-volume input:is(:hover,:active,:focus-visible)::-webkit-slider-runnable-track {height:calc(2 * clamp(4px,.7vh,7px));}
-    .hl-volume:has(input:is(:hover,:active)) button {color:#fff;}
+    ${windows ? '.hl-volume:hover' : '.hl-volume:has(input:is(:hover,:active))'} button {color:#fff;}
     .hl-volume button {transition:color .32s ease-out;}
     .hl-volume input::-webkit-slider-thumb {appearance:none;width:1px;height:100%;opacity:0;}
     .hl-volume :is(input,button):focus-visible {outline:2px solid currentColor;outline-offset:1px;border-radius:6px;}
@@ -244,7 +264,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     [class*="MacWindowControlContainer_"]:not(.focused) .icon-container {
       background-color:rgba(128,128,136,.2)!important;border-color:rgba(0,0,0,.1)!important;
       -webkit-backdrop-filter:blur(6px) saturate(1.4);backdrop-filter:blur(6px) saturate(1.4);}
-    [class^="VinylPageContainer_"] .page-header .left > .close {transform:translate(24px,8.5px);}
+    ${windows ? '' : '[class^="VinylPageContainer_"] .page-header .left > .close {transform:translate(24px,8.5px);}'}
 
     /* ============ 玻璃视图键 ============ */
     :root {--hl-view-size:36px;--hl-view-right:10px;--hl-view-bottom:11px;--hl-view-gap:6px;}
@@ -289,15 +309,15 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     .hl-view-glass button:disabled {cursor:default;opacity:.42;}
     .hl-translation::after {--hl-symbol:12;width:18px;height:18px;}
     @media(prefers-reduced-motion:reduce) {.hl-views::after,.hl-view-glass button {transition:none;}}
-    .hl-view-glass button::after {content:"";display:block;background:currentColor;translate:0 .5px;}
+    .hl-view-glass button::after {content:"";display:block;background:currentColor;${windows ? "transform:translateY(.5px)" : "translate:0 .5px"};}
     .hl-views .hl-view-lyrics::after {--hl-symbol:10;width:18px;height:18px;}
     .hl-views .hl-view-queue::after {--hl-symbol:11;width:16.5px;height:16.5px;}
     /* 外壳覆盖整窗。只保留列表矩形接收点击：左栏控件、标题栏和右下胶囊直接可用，点击列表外不关闭队列。 */
-    ${queueScope}:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) {
+    ${queueHost} {
       -webkit-app-region:initial;
       clip-path:inset(var(--hl-queue-top) calc(100% - var(--hl-queue-left) - var(--hl-queue-width))
         calc(100% - var(--hl-queue-top) - var(--hl-queue-height)) var(--hl-queue-left));}
-    ${queueScope}:has([data-hl-player][data-hl-covered]) .cmd-sidesheet:has(#page_pc_playlist) .cmd-sidesheet-inner {
+    ${queueHost} .cmd-sidesheet-inner {
       -webkit-app-region:no-drag;}
     /* 只在标签矩形处让标题栏放行，保留其余区域的拖动与双击。 */
     [data-hl-player][data-hl-view="lyrics"]:not([data-hl-scene="comment"]) .page-header.draggable {
@@ -311,7 +331,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
       grid-column:1;grid-row:1;justify-self:start;max-width:100%;box-sizing:border-box;align-items:center;
       z-index:2;top:-38px;gap:0;margin:0;padding:3px;list-style:none;opacity:0;
       transition:opacity .16s ease .7s;}
-    [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group:is([data-hl-near],:hover,:has(:focus-visible)) {
+    [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group:is([data-hl-near],:hover,${focus}) {
       opacity:1;transition:opacity .22s ease;}
     [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group::after {
       content:"";pointer-events:none;position:absolute;top:3px;bottom:3px;left:0;width:var(--hl-tab-width,0);
@@ -320,7 +340,7 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab {
       position:relative;z-index:1;box-sizing:border-box;display:grid;place-items:center;min-width:0;
       height:28px;margin:0;padding:0 15px;border:0;border-radius:999px;background:transparent;
-      color:#fff;font:600 13px/1 system-ui;white-space:nowrap;cursor:pointer;}
+      color:#fff;font:600 13px/1 ${uiFont};white-space:nowrap;cursor:pointer;}
     [data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab.active {background:transparent;color:#494949;}
     [data-hl-layout] .tab-group > .tab:focus-visible {outline:2px solid white;outline-offset:-2px;}
     @media(max-width:680px) {[data-hl-layout] [class^="TrackDisplayContainer_"] > .tab-group > .tab {padding:0 8px;}}
@@ -344,9 +364,21 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
        封面、歌名、按钮与页脚读取同一个插值，逐帧同步。页脚自带的 transition 不再参与。 */
     [class^="VinylPageContainer_"][data-hl-player="wide"] {transition:--hl-shift .62s cubic-bezier(.32,.72,0,1);}
     [class^="VinylPageContainer_"][data-hl-player="wide"][data-hl-view="none"] {--hl-shift:25vw;}
+    ${windows ? `
+    [data-hl-player="wide"] {--hl-win-offset:0px;--hl-win-slide:left .62s cubic-bezier(.32,.72,0,1);}
+    [data-hl-player="wide"][data-hl-view="none"] {--hl-win-offset:25vw;}
+    [data-hl-player="wide"] [data-hl-layout] > .hl-artwork {
+      position:relative;left:var(--hl-win-offset);transition:var(--hl-win-slide);}
+    [data-hl-player="wide"] [data-hl-layout] > .display > [class^="TrackTitleContainer_"] {
+      left:calc(var(--hl-left) + var(--hl-win-offset));transition:var(--hl-win-slide);}
+    [class^="VinylPageContainer_"][data-hl-player="wide"] .page-footer {
+      left:calc(var(--hl-footer-left) + var(--hl-win-offset))!important;
+      transition:var(--hl-win-slide),var(--hl-win-pane-transition,transform 0s)!important;}
+    @media(prefers-reduced-motion:reduce) {[data-hl-player="wide"] {--hl-win-slide:left 0s;}}
+    ` : `
     [data-hl-player="wide"] [data-hl-layout] > .hl-artwork,
     [data-hl-player="wide"] [data-hl-layout] > .display > [class^="TrackTitleContainer_"],
-    [data-hl-player="wide"] .page-footer {translate:var(--hl-shift) 0;}
+    [data-hl-player="wide"] .page-footer {translate:var(--hl-shift) 0;}`}
 
     /* ============ 右栏播放列表 ============ */
     /* 网易云侧栏改放到右栏：透明底、淡入上移，遮罩不拦截点击。几何由 refreshViews 写入 body。
@@ -354,16 +386,16 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
        透明底仍会绘制宿主的 160px 背景模糊和阴影，约 100 毫秒的毛玻璃会从右侧滑入。 */
     ${queueScope} .cmd-sidesheet-right[data-hl-queue-shell] > .cmd-sidesheet-inner {
       visibility:hidden!important;}
-    ${queueScope} [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-mask {
+    ${queueSheet} .cmd-sidesheet-mask {
       background:transparent!important;pointer-events:none!important;}
-    ${queueScope} [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner {
+    ${queueSheet} .cmd-sidesheet-inner {
       left:var(--hl-queue-left)!important;top:var(--hl-queue-top)!important;right:auto!important;bottom:auto!important;
       width:var(--hl-queue-width)!important;height:var(--hl-queue-height)!important;transform:none!important;
       background:transparent!important;box-shadow:none!important;border-radius:18px!important;
       -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
       animation:hl-queue-in .4s cubic-bezier(.32,.72,0,1) .16s both!important;}
     /* 选择器与淡入规则同级，否则淡入动画一直生效，关闭时侧栏突然消失。 */
-    ${queueScope} [class*="SideSheetWrapper_"]:has(#page_pc_playlist) .cmd-sidesheet-inner[class*="content_hide"] {
+    ${queueSheet} .cmd-sidesheet-inner[class*="content_hide"] {
       animation:hl-queue-out .18s ease-in both!important;}
     /* 原侧栏自带 160px 背景模糊，留下硬边矩形。去掉后列表直接叠在网格渐变上，上下缘渐隐。 */
     ${queueScope} #page_pc_playlist [data-testid="tid_playlistcontent_scroll"] {
@@ -376,13 +408,13 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
        去掉音质与 VIP 标签、时长和标题旁的图标。行高由网易云的虚拟列表固定为 64px，只调整行内。 */
     ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] {padding:0 8px!important;height:52px!important;align-items:center;}
     ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .left {
-      font:700 15px/1.2 system-ui!important;color:#fff!important;display:flex;align-items:baseline;gap:6px;padding:0!important;}
+      font:700 15px/1.2 ${uiFont}!important;color:#fff!important;display:flex;align-items:baseline;gap:6px;padding:0!important;}
     ${queueScope} #page_pc_playlist [data-testid="tid_playlist_count"] {position:static!important;transform:none!important;
-      font:500 12px/1 system-ui!important;color:#ffffff73!important;}
+      font:500 12px/1 ${uiFont}!important;color:#ffffff73!important;}
     ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right {gap:14px;}
     ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right button {display:none!important;}
     ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right [class*="ActionText_"] {
-      font:500 13px/1 system-ui!important;color:#ffffff8c!important;margin:0!important;cursor:pointer;}
+      font:500 13px/1 ${uiFont}!important;color:#ffffff8c!important;margin:0!important;cursor:pointer;}
     ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right [data-testid="tid_playlist_clear_btn"] [class*="ActionText_"] {color:#fa2d48!important;}
     ${queueScope} #page_pc_playlist [class^="HeaderWrapper_"] .right .icon:hover [class*="ActionText_"] {filter:brightness(1.25);}
     ${queueScope} #page_pc_playlist :is(.tag,.playing-list-item-duration,.title-flex-wrapper > :not(h4),.alias) {display:none!important;}
@@ -393,12 +425,13 @@ export function playbackStyle({ miniIcon, transport, speakers }) {
     ${queueScope} #page_pc_playlist .cover {width:42px!important;height:42px!important;margin:3px 0;border-radius:5px;overflow:hidden;
       box-shadow:0 1px 3px #0003;}
     ${queueScope} #page_pc_playlist .cover img {width:100%!important;height:100%!important;border-radius:5px!important;}
-    ${queueScope} #page_pc_playlist h4.title {font:600 13px/1.35 system-ui!important;color:#fff!important;}
+    ${queueScope} #page_pc_playlist h4.title {font:600 13px/1.35 ${uiFont}!important;color:#fff!important;}
     ${queueScope} #page_pc_playlist .sub-title, ${queueScope} #page_pc_playlist .artists,
-    ${queueScope} #page_pc_playlist .artists a {font:400 12px/1.35 system-ui!important;color:#ffffff8c!important;}
+    ${queueScope} #page_pc_playlist .artists a {font:400 12px/1.35 ${uiFont}!important;color:#ffffff8c!important;}
     ${queueScope} #page_pc_playlist .title-content-container {width:auto!important;flex:1;min-width:0;}
-    @keyframes hl-queue-in {from {opacity:0;translate:0 10px;} to {opacity:1;translate:0 0;}}
+    @keyframes hl-queue-in {from {opacity:0;${windows ? "transform:translateY(10px)" : "translate:0 10px"};} to {opacity:1;${windows ? "transform:translateY(0)" : "translate:0 0"};}}
     @keyframes hl-queue-out {from {opacity:1;} to {opacity:0;}}
     ${transportFallback}
+    ${radiusCss || ''}
   `;
 }

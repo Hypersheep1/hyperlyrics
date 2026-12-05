@@ -2,6 +2,7 @@
  * [INPUT]: host.mjs 提供 React 节点读取。playback.mjs 传入布局状态与全页刷新回调。网易云提供队列按钮、侧栏外壳和 #page_pc_playlist。
  * [OUTPUT]: createPlaybackQueue 开关原生队列，跟踪迟到的挂载与退场。播放页 pageState 为 opened 时才写入 data-hl-queue-frame。点击后 6 秒内持续标记新挂载、无文字且无队列内容的空壳，覆盖首开替换与加载占位。写入右栏几何，对齐队列按钮锚点并校正队列气泡。
  * [POS]: playback.mjs 的队列层。只操作原生侧栏与 body 上的 data-hl-queue-* 状态，样式由 playback-style.mjs 提供。page-modules.mjs 序列化此工厂供页面注入。
+ *           Windows CEF 在当前播放列表祖先上标记侧栏作用域。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function createPlaybackQueue(host, refreshAll) {
@@ -9,6 +10,7 @@ export function createPlaybackQueue(host, refreshAll) {
   const shellWatchMs = 6000;
   const frameKeys = ['left','top','width','height'];
   let request, opening = false, closingSheet, timeout, previousShells, watchUntil = 0, openingShell;
+  let marked = [], exitAnimation;
   const sheet = () => document.getElementById('page_pc_playlist');
   const shown = node => Boolean(node && node !== closingSheet && !node.closest('.cmd-sidesheet-inner[class*="content_hide"]'));
   const isOpen = () => request?.open ?? shown(sheet());
@@ -43,10 +45,24 @@ export function createPlaybackQueue(host, refreshAll) {
         request.button?.click();
       }
     } else if (!node && !opening) finish();
-    else if (visible && closeSheet(node)) closingSheet = node;
+    else if (visible && !exitAnimation) {
+      if (host.windows && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
+        // Some Windows builds remove the native sheet immediately on cancel.
+        // Fade its content while the node still exists, then ask the host to close.
+        const animation = node.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease-in',fill:'forwards'});
+        exitAnimation = animation;
+        animation.onfinish = () => {
+          if (exitAnimation !== animation) return;
+          if (!request?.open && node.isConnected && closeSheet(node)) closingSheet = node;
+          else animation.cancel();
+          exitAnimation = null;
+        };
+      } else if (closeSheet(node)) closingSheet = node;
+    }
   }
   function requestOpen(state, open) {
     const native = state.page?.querySelector('.page-footer ' + button) || document.querySelector(button);
+    if (open && exitAnimation) {exitAnimation.cancel();exitAnimation=null;}
     request = { open, button: native };
     clearTimeout(timeout);
     // 宿主仍在打开时，给明确的关闭意图更长的等候时间。超时不重发。
@@ -82,6 +98,13 @@ export function createPlaybackQueue(host, refreshAll) {
     const pageState = state.store?.getState()['page:vinylPage']?.pageState;
     const visible = state.page?.dataset.hlPlayer && column?.offsetWidth && (!pageState || pageState === 'opened');
     document.body.toggleAttribute('data-hl-queue-frame', Boolean(visible));
+    if(host.windows) {
+      const node = visible && sheet();
+      const next = [node && node.closest('.cmd-sidesheet'),node && node.closest('[class*="SideSheetWrapper_"]')].filter(Boolean);
+      for(const element of marked) if(!next.includes(element)) element.removeAttribute('data-hl-win-queue');
+      for(const element of next) if(!marked.includes(element)) element.setAttribute('data-hl-win-queue','');
+      marked = next;
+    }
     if (!visible) return;
     const r = column.getBoundingClientRect(), inset = state.views.group.getBoundingClientRect();
     const bottom = Math.min(r.bottom, inset.top - 12);
@@ -95,28 +118,30 @@ export function createPlaybackQueue(host, refreshAll) {
     const saved = state.anchor;
     if (!saved) return;
     const style = saved.node.style;
-    if (style.translate === saved.applied && style.getPropertyPriority('translate') === saved.priority) {
-      if (saved.value) style.setProperty('translate', saved.value, saved.priority);
-      else style.removeProperty('translate');
+    if (style.getPropertyValue(saved.property) === saved.applied && style.getPropertyPriority(saved.property) === saved.priority) {
+      if (saved.value) style.setProperty(saved.property, saved.value, saved.priority);
+      else style.removeProperty(saved.property);
     }
     state.anchor = null;
   }
   function alignAnchor(state) {
+    const property = host.windows && !CSS.supports('translate','1px') ? 'transform' : 'translate';
     // 页脚与页面容器都带变换，fixed 的参照随之改变。按实测差值平移，不依赖参照系。
     const anchor = anchorOf(state), target = state.views?.queue;
     if (state.anchor?.node !== anchor) restoreAnchor(state);
     if (!anchor || !target?.isConnected || !target.offsetWidth) return;
-    const style = anchor.style, priority = style.getPropertyPriority('translate');
-    if (state.anchor?.applied !== style.translate || state.anchor?.priority !== priority) {
-      state.anchor = { node: anchor, value: style.translate, priority };
-      style.setProperty('translate', 'none', priority);
+    const style = anchor.style, priority = style.getPropertyPriority(property);
+    if (state.anchor?.applied !== style.getPropertyValue(property) || state.anchor?.priority !== priority) {
+      state.anchor = { node: anchor, value: style.getPropertyValue(property), priority, property };
+      style.setProperty(property, 'none', priority);
     }
     const saved = state.anchor;
-    const [x, y] = [...(saved.applied || '').split(' ').map(v => parseFloat(v) || 0), 0, 0];
+    const {x=0,y=0}=saved;
     const a = anchor.getBoundingClientRect(), t = target.getBoundingClientRect();
     if (!saved.applied || Math.abs(t.left - a.left) > .5 || Math.abs(t.top - a.top) > .5) {
-      style.setProperty('translate', (x + t.left - a.left) + 'px ' + (y + t.top - a.top) + 'px', priority);
-      saved.applied = style.translate;
+      saved.x=x+t.left-a.left; saved.y=y+t.top-a.top;
+      style.setProperty(property,property==='transform' ? 'translate('+saved.x+'px,'+saved.y+'px)' : saved.x+'px '+saved.y+'px',priority);
+      saved.applied=style.getPropertyValue(property);
     }
   }
   function placeBubble(state) {
@@ -141,9 +166,12 @@ export function createPlaybackQueue(host, refreshAll) {
 
   // 切回原版时清空请求、空壳标记与右栏几何，原生侧栏按宿主样式展示。
   function reset() {
+    if (exitAnimation) {exitAnimation.cancel();exitAnimation=null;}
     finish();
     stopWatching();
     clearShell();
+    for(const element of marked) element.removeAttribute('data-hl-win-queue');
+    marked = [];
     document.body.removeAttribute('data-hl-queue-frame');
     for (const key of frameKeys) document.body.style.removeProperty('--hl-queue-' + key);
   }

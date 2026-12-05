@@ -6,6 +6,7 @@
  *           可见时分批检查 CSSOM 内的字体声明。以 CSSOM 读取现有及新增节点的内联字体。保留以 dolphin 或 dolphin-s 开头的图标字体栈。逐模块记录页内 JS 来源。样式节点记录实际写入的 CSS 来源。
  *           先装入播放控件和歌词，再启用依赖播放时钟的背景。模块异常统一经 reportPageFailure 上报。
  * [POS]: 跟随官方主进程的生命周期。监听模式下，端口已验证但网页未就绪时继续退避等待。注入前的连接超时可限时重试。watch-player.swift 串行调度自动接管，只有监听器明确提供更新能力时才转发手动检查。
+ *           Windows 入口复用页面装配、字体规则巡检与 CDP 注册，字体栈从页面变量读取。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -154,15 +155,16 @@ async function ownsListener(pid, port) {
   }
 }
 
-function applyTypography() {
+function applyTypography(windows = false) {
   if (location.protocol !== 'orpheus:' || window.__neteaseTypography) return;
   if (!document.body) {
-    document.addEventListener('DOMContentLoaded', applyTypography, { once: true });
+    document.addEventListener('DOMContentLoaded', () => applyTypography(windows), { once: true });
     return;
   }
 
-  const families = 'system-ui, "PingFang SC", sans-serif';
-  const textFonts = /PingFang SC|SFPro-Regular|Helvetica|Arial|MiSans|desktop-ui-tag-font/i;
+  const families = windows ? 'var(--hl-ui-font)' : 'system-ui, "PingFang SC", sans-serif';
+  const textFonts = windows ? /PingFang|SFPro|Helvetica|Arial|Segoe UI|Microsoft YaHei|微软雅黑|MiSans|system-ui|desktop-ui-tag-font/i
+    : /PingFang SC|SFPro-Regular|Helvetica|Arial|MiSans|desktop-ui-tag-font/i;
   const ignored = /monospace|^(["']?)dolphin(?:-s)?\1\s*(?:,|$)/i;
   const fixedTagSizes = new Map([['small', '9px'], ['medium', '11px'], ['large', '11px']]);
   let changes = 0;
@@ -183,7 +185,7 @@ function applyTypography() {
       if (rule.type === CSSRule.STYLE_RULE) {
         replaceFont(rule.style, rule.selectorText);
         const fontSize = rule.style.fontSize;
-        if (fontSize === '18px' || fontSize === '22px') {
+        if (!windows && (fontSize === '18px' || fontSize === '22px')) {
           const size = /\.cmd-tag-sizeAdjustSupport\.cmd-tag-size-(small|medium|large)\b/.exec(rule.selectorText);
           if (size) rule.style.fontSize = fixedTagSizes.get(size[1]);
         }
@@ -207,7 +209,7 @@ function applyTypography() {
 
   function* scanSheets() {
     for (const sheet of document.styleSheets) {
-      if (!['hl-motion-style','hl-playback-style','hl-backdrop-style'].includes(sheet.ownerNode?.id)) yield* updateSheet(sheet);
+      if (!['hl-motion-style','hl-playback-style','hl-backdrop-style','hl-windows-font-style','hl-windows-font-values'].includes(sheet.ownerNode?.id)) yield* updateSheet(sheet);
     }
   }
 
@@ -223,6 +225,7 @@ function applyTypography() {
     }
   }
   function syncScan(limit) {
+    if (windows) return;
     if (document.hidden) {
       clearInterval(timer);
       timer = undefined;
@@ -235,18 +238,27 @@ function applyTypography() {
   const inlineFont = '[style*="font" i]';
   function scanInline(node) {
     if (!(node instanceof Element)) return;
-    if (node.matches(inlineFont)) replaceFont(node.style);
+    if (windows && typeof node.className === 'string' && node.className.startsWith('hl-')) return;
+    if (node.style.fontFamily) replaceFont(node.style);
     for (const child of node.querySelectorAll(inlineFont)) replaceFont(child.style);
   }
 
-  syncScan(Infinity);
-  document.addEventListener('visibilitychange', () => syncScan());
+  if (windows) {
+    scanBatch(Infinity);
+    const headObserver = new MutationObserver(() => {
+      if (!document.hidden) scanBatch(64);
+    });
+    if (document.head) headObserver.observe(document.head, { childList: true });
+  } else {
+    syncScan(Infinity);
+    document.addEventListener('visibilitychange', () => syncScan());
+  }
   scanInline(document.body);
   document.body.style.fontFamily = families;
   const observer = new MutationObserver(records => {
     for (const record of records) {
       if (record.type === 'attributes') {
-        replaceFont(record.target.style);
+        if (record.target.style?.fontFamily) replaceFont(record.target.style);
       } else {
         for (const node of record.addedNodes) scanInline(node);
       }
@@ -314,7 +326,7 @@ async function pageSource() {
 
 class RetryableAttachError extends Error {}
 
-async function attach(url, source) {
+async function attach(url, source, log = report, binding) {
   const socket = new WebSocket(url);
   const pending = new Map();
   let serial = 0;
@@ -328,7 +340,12 @@ async function attach(url, source) {
     socket.addEventListener('message', event => {
       const { id, result, error, method, params } = JSON.parse(event.data);
       if (method === 'Runtime.bindingCalled' && params.name === 'hlModuleFailed') {
-        report(String(params.payload).replace(/[\r\n]/g,' ').slice(0,540));
+        log(String(params.payload).replace(/[\r\n]/g,' ').slice(0,540));
+      }
+      if (method === 'Runtime.bindingCalled' && params.name === binding?.name) {
+        const expression = binding.onMessage(params.payload);
+        if (expression) send('Runtime.evaluate', {expression, contextId:params.executionContextId})
+          .catch(error => log('页面设置回执失败：' + error.message));
       }
       const finish = pending.get(id);
       if (finish) finish(result, error);
@@ -354,9 +371,14 @@ async function attach(url, source) {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Runtime.addBinding',{name:'hlModuleFailed'});
+    if (binding) await send('Runtime.addBinding', {name:binding.name});
     // 登记发送后，超时无法证明脚本未安装。停止重试该目标，避免重复注入。
     canRetry = false;
-    await send('Page.addScriptToEvaluateOnNewDocument', { source });
+    const registration = await send('Page.addScriptToEvaluateOnNewDocument', { source });
+    socket.restorePage = async () => {
+      await send('Page.removeScriptToEvaluateOnNewDocument', {identifier:registration.identifier});
+      await send('Page.reload', {});
+    };
     const evaluation = await send('Runtime.evaluate', { expression: source, returnByValue: true });
     if (evaluation.exceptionDetails) throw new Error('页面脚本无法解析：'+(evaluation.exceptionDetails.exception?.description || evaluation.exceptionDetails.text));
     return socket;
@@ -481,3 +503,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try { await main(); }
   catch (error) { report(error.message); process.exitCode = 1; }
 }
+
+export { applyTypography, attach, installModules, RetryableAttachError };
