@@ -12,15 +12,16 @@
 
 ## 开发环境
 
-- macOS 14 或更高版本，已安装 Xcode 命令行工具。
-- Node.js 22 或更高版本。
-- 官方网易云音乐 3.1.12。
+- macOS 版：macOS 14 或更高版本，已安装 Xcode 命令行工具。官方网易云音乐 3.1.12。
+- Windows 版：Windows 10 / 11 x64，系统自带的 .NET Framework。官方网易云音乐电脑版。
+- Node.js 22 或更高版本。只在构建和测试时需要，用户机器不运行 Node.js。
 
 先读根目录的 [AGENTS.md](./AGENTS.md)，再读要改动目录中的 AGENTS.md。它们记录每个文件的职责和项目约定。
 
 ## 必须遵守的约定
 
-- **注入代码只用 Chromium 116 支持的写法。** 网易云 3.1.12 的网页内核是 Chromium 116，比测试用的 Chrome 旧得多。例如 `background-clip:text` 必须同时写 `-webkit-` 前缀。`tests/host-compat.test.mjs` 检查已确认的版本门槛。
+- **注入代码只用 Chromium 116 支持的写法。** 网易云 macOS 3.1.12 的网页内核是 Chromium 116，比测试用的 Chrome 旧得多。例如 `background-clip:text` 必须同时写 `-webkit-` 前缀。`tests/host-compat.test.mjs` 检查已确认的版本门槛。
+- **Windows 专属改动放在 `host.windows` 分支内。** Windows 版的网页内核是 CEF 91，缺 `:has` 等写法。共用模块的 macOS 行为不能因 Windows 适配而改变。
 - **页面模块不能引用模块外的变量。** 页面模块以 `fn.toString()` 注入，依赖一律作为参数传入，注入调用由 `src/page-modules.mjs` 统一生成。
 - **内部标识沿用旧名。** 应用标识 `io.github.hypersheep1.hyperlyrics`、登录项标签和 `hl-` 前缀不要改名，否则已部署的用户无法升级和卸载。
 - **单个文件不超过 800 行。**
@@ -35,8 +36,12 @@ node --test tests/*.test.mjs
 # 浏览器夹具：在本机 Chromium 中运行，可指定单个用例
 node tests/run-browser.mjs queue-flash --motion both --compat both
 
-# 完整构建：语法与单元检查、更新器测试、双架构编译、签名和发布包验证
+# 完整构建：语法与单元检查、更新器与接管测试、双架构编译、签名和发布包验证
 ./build.zsh
+
+# 监听器与安装助手的隔离场景
+python3 tests/watch-session.test.py <临时目录> --updates
+python3 tests/watch-health.test.py <临时目录>
 ```
 
 改动页面代码或样式时，运行相关的浏览器夹具。`--compat 116` 按 Chromium 116 过滤 CSS。部分计时相关的夹具在机器负载高时会偶发失败，请单独重跑确认。用例说明见 [tests/AGENTS.md](./tests/AGENTS.md)。
