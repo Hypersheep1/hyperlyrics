@@ -34,7 +34,7 @@ session_cases = {
     'W04 other-path': '', 'W05 terminated': '', 'W06 old-repeat': '123',
     'W07 switch': '123,456', 'W08 busy': '123', 'W09 early-fail': '123,456',
     'W10 late': '123', 'A01 same-pid': '123,123', 'A01 reopened': '123',
-    '05 runtime-replaced': '/fixture/new-node',
+    '05 attacher': '/fixture/attach-player --watch-pid 123 --update-check',
     'A01 reopened-reused': '123,456', 'A01 failed-same': '123', 'A01 success-same': '123',
 }
 update_cases = {

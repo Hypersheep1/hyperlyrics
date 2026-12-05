@@ -1,7 +1,7 @@
 /**
- * [INPUT]: NSWorkspace 提供启动和退出事件。OfficialPlayer 提供唯一的官方宿主路径。登录项传入绝对路径。NodeRuntime 校验并选择 Node。Updater 查询并暂存新版。
- * [OUTPUT]: 对指定客户端运行 apply-fonts.mjs --watch-pid。每次派发前校验 Node 版本，失效时重新查找，找不到时写日志并正常退出。
- *           启动 20 秒后检查。成功后隔 6 小时，失败后隔 30 分钟。有更新器时提供 SIGUSR1 手动检查。无更新器时忽略该信号。启动时及网易云或字体脚本退出后复核空闲，再替换后台副本，再以新版重新执行自己。
+ * [INPUT]: NSWorkspace 提供启动和退出事件。OfficialPlayer 提供唯一的官方宿主路径。同目录的 attach-player 接管页面。Updater 查询并暂存新版。
+ * [OUTPUT]: 对指定客户端运行 attach-player --watch-pid。1.1.0 及更早的登录项多传 Node 与脚本两个参数，更新后仍以旧参数重新执行自己，此时忽略它们。
+ *           启动 20 秒后检查。成功后隔 6 小时，失败后隔 30 分钟。有更新器时提供 SIGUSR1 手动检查。无更新器时忽略该信号。启动时及网易云或attach-player 退出后复核空闲，再替换后台副本，再以新版重新执行自己。
  * [POS]: 登录项空闲时等候事件。监听器按派发时的 PID 和启动时间去重。只有接管成功的重开会话能替换该身份。只有从部署目录运行时才自动更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,17 +10,6 @@ import Darwin
 
 private func report(_ message: String) {
     FileHandle.standardError.write(Data((ISO8601DateFormatter().string(from: Date()) + " " + message + "\n").utf8))
-}
-
-private func resolveNode(_ preferred: String, script: String) -> URL {
-    let support = URL(fileURLWithPath: script).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent()
-    guard let node = NodeRuntime.find(preferred: preferred, support: support) else {
-        report("找不到 Node.js 22 或更新版本。请重新运行 Install.command。")
-        exit(EXIT_SUCCESS)
-    }
-    if node != preferred { report("配置的 Node 无法使用，已改用 " + node) }
-    return URL(fileURLWithPath: node)
 }
 
 private struct Session: Equatable {
@@ -36,8 +25,7 @@ private struct Session: Equatable {
 private final class Watcher {
     private let bundleID = OfficialPlayer.bundleID
     private let player = OfficialPlayer.find()
-    private var node: URL
-    private let script: String
+    private let attacher: URL
     private let started = Date()
     private var attempted: Session?
     private var worker: Process?
@@ -50,9 +38,8 @@ private final class Watcher {
     private var checking = false
     private var nextCheck = ContinuousClock.now
 
-    init(node: URL, script: String, updater: Updater?) {
-        self.node = node
-        self.script = script
+    init(attacher: URL, updater: Updater?) {
+        self.attacher = attacher
         self.updater = updater
     }
 
@@ -106,9 +93,8 @@ private final class Watcher {
         attempted = session
         let child = Process()
         let output = Pipe()
-        node = resolveNode(node.path, script: script)
-        child.executableURL = node
-        var arguments = [script, "--watch-pid", String(session.pid)]
+        child.executableURL = attacher
+        var arguments = ["--watch-pid", String(session.pid)]
         if snapshot && (session.launched ?? started) <= started { arguments.append("--existing") }
         if updater != nil { arguments.append("--update-check") }
         child.arguments = arguments
@@ -139,7 +125,7 @@ private final class Watcher {
             worker = child
             try? output.fileHandleForWriting.close()
         } catch {
-            report("无法运行网易云字体脚本。\(error.localizedDescription)")
+            report("无法运行 attach-player。\(error.localizedDescription)")
         }
     }
 
@@ -155,7 +141,7 @@ private final class Watcher {
         updater?.prepare(automatic: automatic)
         nextCheck = ContinuousClock.now.advanced(by: .seconds(20))
         scheduleUpdateWake()
-        // 字体脚本在用户点按「更多」菜单的版本行时发送 SIGUSR1。
+        // attach-player 在用户点按「更多」菜单的版本行时发送 SIGUSR1。
         let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
         source.setEventHandler { [self] in checkForUpdates() }
         source.resume()
@@ -226,18 +212,19 @@ private final class Watcher {
 }
 
 let args = CommandLine.arguments
-guard args.count == 3, args[1].hasPrefix("/"), args[2].hasPrefix("/"),
-      FileManager.default.isReadableFile(atPath: args[2]) else {
-    report("监听器需要 Node 和字体脚本的绝对路径。")
+private let executable = URL(fileURLWithPath: args[0]).resolvingSymlinksInPath()
+private let attacher = executable.deletingLastPathComponent().appendingPathComponent("attach-player")
+guard args[0].hasPrefix("/"), args.count == 1 || args.count == 3,
+      FileManager.default.isExecutableFile(atPath: attacher.path) else {
+    report("监听器需要以绝对路径运行，且同目录须有 attach-player。")
     exit(EXIT_SUCCESS)
 }
 // 只有部署目录中的后台副本自我更新。手动运行的解压副本不联网。
-private let bundle = URL(fileURLWithPath: args[0]).resolvingSymlinksInPath()
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let bundle = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 private let deployed = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/\(Updater.bundleID)/MeloLyrics.app").path
 private let updater: Updater? = bundle.path == deployed ?
     try? Updater(installed: bundle, transport: GitHubTransport(version: Updater.version(of: bundle) ?? "0")) : nil
-private let watcher = Watcher(node: resolveNode(args[1], script: args[2]), script: args[2], updater: updater)
+private let watcher = Watcher(attacher: attacher, updater: updater)
 watcher.start()
 RunLoop.main.run()

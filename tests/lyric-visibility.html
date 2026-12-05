@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 正式歌词、逐词绘制与播放页样式。合成暂停采样和视图切换。
-  [OUTPUT]: 计数实际逐词绘制，核对淡出、隐藏、切回首帧和共享时钟。
+  [OUTPUT]: 计数实际逐词绘制，核对淡出、隐藏、切回首帧和共享时钟。原生歌词被「求翻译」提示容器包住时，提示与原生歌词均不可见。非当前行的原句与译文模糊半径一致。
   [POS]: 两个独立 iframe 分别初始显示歌词和队列。由矩阵设置动效偏好。
   [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -27,7 +27,10 @@ async function verify(initialView) {
     doc.body.innerHTML=`<style>.area{height:350px}[data-hl-layout]{height:400px;width:450px;position:relative}</style>
       <main class="VinylPageContainer_test" data-hl-player="portrait" data-hl-view="${initialView}" data-hl-covered data-hl-scene="song">
         <div data-hl-layout="portrait"><div class="TrackDisplayContainer_fixture">
-          <div class="area lyric-mode"><ul class="lyric"><li class="line" data-time="5"><p>第一句</p></li></ul></div>
+          <div class="area lyric-mode"><div class="LyricContribuleTipContainer_fixture">
+            <div class="tip lyric-mode">该歌词暂无翻译，<span class="link">求翻译</span> / <span class="link">上传翻译</span></div>
+            <div class="LyricDisplayInnerContainer_fixture"><ul class="lyric"><li class="line" data-time="5"><p>第一句</p></li></ul></div>
+          </div></div>
         </div></div>
         <div class="page-footer"><div class="slider-vinyl"><input type="range" max="80" step=".01" value="5.5"></div></div>
       </main>`;
@@ -60,6 +63,20 @@ async function verify(initialView) {
     sample({current:5.5});
     if(initialView==='lyrics') {
       await until(()=>visibility()==='visible' && draws>0);
+      // 歌曲缺翻译时，网易云用提示容器包住原生歌词，并在上方插入「求翻译」提示。定制舞台挂载后两者都不占位、不可见。
+      const tip=doc.querySelector('.tip'), inner=doc.querySelector('.LyricDisplayInnerContainer_fixture');
+      const tipShown=tip.getClientRects().length>0 && win.getComputedStyle(tip).visibility==='visible';
+      check('L39 求翻译提示',!tipShown && win.getComputedStyle(inner).visibility==='hidden',
+        {tip:win.getComputedStyle(tip).display+'/'+win.getComputedStyle(tip).visibility,inner:win.getComputedStyle(inner).visibility});
+      // 非当前行的原句与译文按同一绝对半径模糊。--hl-defocus 以 em 写入，不能按译文较小的字号缩水。
+      const pair=doc.createElement('button');
+      pair.className='hl-line';pair.setAttribute('aria-current','false');pair.style.setProperty('--hl-defocus','.1em');
+      pair.innerHTML='<p>原句</p><p>译文</p>';
+      doc.querySelector('.hl-lines').append(pair);
+      const radius=node=>parseFloat(/blur\(([\d.]+)px\)/.exec(win.getComputedStyle(node).filter)?.[1]);
+      const [original,translated]=[...pair.children].map(radius);
+      check('L40 译文模糊对齐',original>0 && Math.abs(original-translated)<.05,{original,translated});
+      pair.remove();
       page.dataset.hlView='queue';
       const transitions=column.getAnimations();
       for(const transition of transitions) {

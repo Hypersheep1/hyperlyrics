@@ -1,7 +1,7 @@
 /**
  * [INPUT]: AppKit 提供本机的 SF Symbols。
  * [OUTPUT]: 向标准输出写入播放、翻译、视图切换、音量和迷你播放器图标的 PNG 数据 URL。
- * [POS]: apply-fonts.mjs 在每次客户端会话中调用一次。网页用各格透明度绘制控件。
+ * [POS]: attach-player 在每次客户端会话中调用一次，结果填入 page.js 的图标占位符。网页用各格透明度绘制控件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import AppKit

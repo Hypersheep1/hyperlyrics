@@ -1,8 +1,9 @@
 /**
  * [INPUT]: ReleaseTransport 取回 GitHub 最新发布与资产。CryptoKit、ditto、codesign 校验发布包。部署目录锁与 single-dock 共用。
- * [OUTPUT]: Updater 查询新版，核对必需程序、入口静态依赖与签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。检查失败时保留有效暂存的就绪状态。
+ * [OUTPUT]: Updater 查询新版，核对必需程序、页面脚本的图标占位符与签名后暂存到 update/MeloLyrics.app，空闲时原子替换后台副本。状态写入 update/status.json。暂存复用与替换前复验包。检查失败时保留有效暂存的就绪状态。
  *           GitHubTransport 只走 HTTPS，拒绝降级重定向。按接收字节取消超限请求。
- * [POS]: watch-player 的更新层，不含定时与进程状态。只替换后台副本，不改登录项、Node 与 Dock。
+ * [POS]: watch-player 的更新层，不含定时与进程状态。只替换后台副本，不改登录项与 Dock。
+ *        1.0.3 至 1.1.0 的旧更新器另要求 Resources/apply-fonts.mjs 及其静态导入。build.zsh 为此写入只含注释的兼容文件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import Foundation
@@ -241,27 +242,17 @@ final class Updater {
         guard let next = Updater.version(of: app) else {
             throw UpdateFailure("更新包的应用标识或版本无效。")
         }
-        for name in ["launch", "watch-player", "single-dock", "render-symbols", "glass-controls"] {
+        for name in ["launch", "watch-player", "attach-player", "single-dock", "render-symbols", "glass-controls"] {
             let path = try require("Contents/MacOS/" + name, type: .typeRegular)
             guard fm.isExecutableFile(atPath: path) else { throw UpdateFailure("更新包内的程序不可执行：" + name) }
         }
         try Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
 
-        // build.zsh 将模块平铺到 Resources。沿用顶格、单行的同目录静态导入和转导出。
-        let imports = try NSRegularExpression(
-            pattern: #"(?m)^(?:import[ \t]+(?:[^'"\r\n]+[ \t]+from[ \t]+)?|export[ \t]+[^'"\r\n]+[ \t]+from[ \t]+)(['"])\./([A-Za-z0-9_-]+\.mjs)\1"#
-        )
-        var pending = ["apply-fonts.mjs"]
-        var checked = Set<String>()
-        while let name = pending.popLast() {
-            guard checked.insert(name).inserted else { continue }
-            let path = try require("Contents/Resources/" + name, type: .typeRegular)
-            let source = try String(contentsOfFile: path, encoding: .utf8)
-            for match in imports.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
-                if let module = Range(match.range(at: 2), in: source) {
-                    pending.append(String(source[module]))
-                }
-            }
+        // attach-player 在运行时把本机图标填入唯一的占位符。缺少占位符的页面脚本无法生成播放控件。
+        let page = try require("Contents/Resources/page.js", type: .typeRegular)
+        guard let source = try? String(contentsOfFile: page, encoding: .utf8),
+              source.components(separatedBy: "__HL_ICONS__").count == 2 else {
+            throw UpdateFailure("更新包内的页面脚本无效：page.js")
         }
         return next
     }

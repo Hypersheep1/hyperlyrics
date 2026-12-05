@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 菜单桥经标准输入传入菜单项、网页视口及按钮位置。
  * [OUTPUT]: 弹出 AppKit 系统菜单，按请求序号回报选项或取消。不可点按的菜单项显示为灰色。
- * [POS]: 字体进程的子进程。只在打开菜单时查询网易云窗口。
+ * [POS]: attach-player 的子进程，标准输入关闭即退出。只在打开菜单时查询网易云窗口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import AppKit

@@ -5,7 +5,8 @@
  *           左栏平移由页面根节点的 --hl-shift 驱动。进度条跟随原生输入并向歌词提供平滑时钟。卸下时仅保留轨道外观。
  *           原版恢复宿主标签属性与队列按钮位移。顶部沿用网易云标签。网页绘制玻璃与选中条，系统菜单按请求返回。顶部标签和右上角模式键在指针靠近时显示。
  *           定制播放页每次宿主闲置隐藏只请求恢复一次。同一 store 的订阅共用此上限。
- * [POS]: apply-fonts.mjs 在页面中调用。再次接管时仅更新相同控件结构的样式。
+ * [POS]: page-source.mjs 装配进页面源码，attach-player 注入。再次接管时仅更新相同控件结构的样式。
+ *           Windows 按钮图标随原生播放状态更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createHostAdapter } from './host.mjs';
@@ -110,6 +111,9 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     function align() {
       footer.style.setProperty('--hl-page-transform',inViewport(pane.style.transform || 'none'));
       footer.style.setProperty('--hl-page-transition',pane.style.transition || 'none');
+      if(host.windows) footer.style.setProperty('--hl-win-pane-transition',
+        pane.style.transitionDuration && pane.style.transitionProperty !== 'none'
+          ? 'transform '+pane.style.transitionDuration.split(',')[0]+' '+((pane.style.transitionTimingFunction || 'ease').split(',')[0]) : 'transform 0s');
     }
     function syncAnimation() {
       // 轻滚和回弹写入内联样式。跨页时网易云另开合成动画，共用它的时间轴与起点。
@@ -146,6 +150,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
         motion.disconnect();visibility.disconnect();source=null;copy?.cancel();
         footer.style.removeProperty('--hl-page-transform');
         footer.style.removeProperty('--hl-page-transition');
+        footer.style.removeProperty('--hl-win-pane-transition');
         footer.removeAttribute('data-hl-offstage');
         page.removeAttribute('data-hl-covered');
       }
@@ -227,6 +232,8 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       // 只留下滑轨的外观，避免复制网易云的输入框和播放事件节点。
       copy=wrapper.isConnected ? ghost : wrapper.cloneNode(false);
       copy.inert=true;
+      copy.style.pointerEvents='none';
+      copy.setAttribute('aria-hidden','true');
       if(copy!==ghost) {copy.removeAttribute('id');copy.append(ghost);}
       (wrapper.isConnected ? wrapper : stack).prepend(copy);
     }
@@ -285,6 +292,17 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
       syncFavorite(state);
     }
     if(!middle || preferred==='original') return;
+    if(host.windows && state.iconMiddle!==middle) {
+      state.iconObserver?.disconnect();
+      state.iconMiddle=middle;
+      const syncPlayIcon=()=>{
+        const play=middle.querySelector('.play-btn');
+        if(play) play.toggleAttribute('data-hl-pausing',play.matches('[aria-label="pause"]') || !!play.querySelector('[aria-label="pause"]'));
+      };
+      state.iconObserver=new MutationObserver(syncPlayIcon);
+      state.iconObserver.observe(middle,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-label']});
+      syncPlayIcon();
+    }
     const footer=middle.closest('.page-footer');
     if(state.footer!==footer || state.pageMotion?.pane!==layout.parentElement) {
       state.pageMotion?.dispose();
@@ -623,6 +641,20 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     }
     mountControls(layout,state);
     mountViews(layout,state);
+    if(host.windows) {
+      const right=page.querySelector('.page-header .right.draggable');
+      if(state.rightBar!==right) {
+        state.rightObserver?.disconnect();
+        state.rightBar?.removeAttribute('data-hl-expanded');
+        state.rightBar=right;
+        if(right) {
+          const syncExpanded=()=>right.toggleAttribute('data-hl-expanded',Boolean(right.querySelector('[aria-expanded="true"]')));
+          state.rightObserver=new MutationObserver(syncExpanded);
+          state.rightObserver.observe(right,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-expanded']});
+          syncExpanded();
+        }
+      }
+    }
   }
   function unmount(layout,item) {
     item.unsubscribe?.();
@@ -632,6 +664,9 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
     item.pageMotion?.dispose();
     item.railKeeper?.dispose();
     item.likeObserver?.disconnect();
+    item.iconObserver?.disconnect();
+    item.rightObserver?.disconnect();
+    item.rightBar?.removeAttribute('data-hl-expanded');
     item.artwork.clear();
     for(const node of [item.art,item.select,item.actions,item.volume?.group,item.views?.group]) node?.remove();
     item.modeButtons?.forEach(button=>button.remove());
@@ -674,6 +709,7 @@ export function installPlayback(css, host = createHostAdapter(), createArtwork =
   document.addEventListener('error',coverChanged,true);
   // 页脚可晚于播放详情挂载，也可在原节点内被 React 重建。
   setInterval(()=>{
+    if(document.hidden || !mounts.size) return;
     for(const [layout,state] of mounts) {
       if(!resizing && layout.isConnected && layout.clientWidth) { mountControls(layout,state); refreshViews(state); }
     }

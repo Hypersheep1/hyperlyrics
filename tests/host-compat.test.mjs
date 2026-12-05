@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { documentSource } from '../src/apply-fonts.mjs';
+import { documentSource } from '../src/page-source.mjs';
 import { playbackStyle } from '../src/playback-style.mjs';
 import { css116, mapStyleTemplates } from './compat-css.mjs';
 

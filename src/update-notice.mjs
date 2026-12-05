@@ -1,5 +1,5 @@
 /**
- * [INPUT]: update-bridge.mjs 经 window.__hlUpdate 推送版本状态。playback.mjs 创建「更多」菜单的 .hl-actions 列表。
+ * [INPUT]: attach-player 的 UpdateBridge 经 window.__hlUpdate 推送版本状态。playback.mjs 创建「更多」菜单的 .hl-actions 列表。
  * [OUTPUT]: installUpdateNotice 在「更多」菜单末尾维护一行版本状态。可检查时，点按经 hlUpdateRequest 请求立即检查。
  * [POS]: 独立的页面模块，按函数源码注入。菜单打开前补上版本行，系统菜单与网页菜单读取同一列表。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
